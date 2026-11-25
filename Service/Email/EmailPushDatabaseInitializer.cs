@@ -35,6 +35,7 @@ public static class EmailPushSchema
 {
     public static void Initialize(ISqlSugarClient db)
     {
+        RemoveRetiredApiDefaults(db);
         RepairNullableColumns<EmailPushSettingEntity>(db);
         RepairNullableColumns<EmailPushDeliveryEntity>(db);
         db.CodeFirst.InitTables<EmailPushSettingEntity, EmailPushTaskEntity,
@@ -50,6 +51,23 @@ public static class EmailPushSchema
                 if (db.Queryable<EmailPushSettingEntity>().InSingle(1) == null) throw;
             }
         }
+    }
+
+    // The withdrawn HTTPS prototype added default constraints to these two columns.
+    // CodeFirst removes columns absent from the SMTP model, but cannot drop their defaults.
+    // Only remove defaults for the retired fields, never defaults on active SMTP settings.
+    private static void RemoveRetiredApiDefaults(ISqlSugarClient db)
+    {
+        db.Ado.ExecuteCommand(@"DECLARE @sql nvarchar(max) = N'';
+SELECT @sql = @sql + N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name)
+    + N' DROP CONSTRAINT ' + QUOTENAME(d.name) + N';'
+FROM sys.default_constraints d
+JOIN sys.tables t ON t.object_id = d.parent_object_id
+JOIN sys.schemas s ON s.schema_id = t.schema_id
+JOIN sys.columns c ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id
+WHERE t.name = N'EmailPushSetting' AND s.name = SCHEMA_NAME()
+    AND c.name IN (N'Channel', N'Region');
+IF LEN(@sql) > 0 EXEC sp_executesql @sql;");
     }
 
     private static void RepairNullableColumns<T>(ISqlSugarClient db)

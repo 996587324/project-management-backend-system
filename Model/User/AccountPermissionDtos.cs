@@ -41,6 +41,7 @@ namespace Model.User
         public string? userEmail { get; set; }
         public List<string> roles { get; set; } = new();
         public string roleNames { get; set; } = string.Empty;
+        public List<AccountApplicationStatus> applications { get; set; } = new();
         public List<string> permissionKeys { get; set; } = new();
         public bool enabled { get; set; }
         public DateTime createTime { get; set; }
@@ -65,5 +66,14 @@ namespace Model.User
     public class RoleDeleteDto
     {
         public int roleId { get; set; }
+    }
+}
+
+namespace Model.User
+{
+    public sealed class AccountApplicationStatus
+    {
+        public string appCode { get; set; } = "";
+        public bool enabled { get; set; }
     }
 }

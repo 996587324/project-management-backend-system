@@ -65,6 +65,12 @@ public sealed partial class EmailPushService
                     }).Where(x => x.Id == delivery.Id && (x.Status == "Pending" || x.Status == "Retrying")).ExecuteCommandAsync();
                 return;
             }
+            if(workTask)
+            {
+                try{await EnqueueWorkTaskAsync(task!.CreatedBy[WorkTaskChannelPolicy.Prefix.Length..]);task=await Db.Queryable<EmailPushTaskEntity>().InSingleAsync(delivery.TaskId);}
+                catch(WorkMailBusyException){return;}
+                catch{await Db.Updateable<EmailPushDeliveryEntity>().SetColumns(x=>new EmailPushDeliveryEntity{Status="Failed",ErrorMessage="邮件模型汇总失败或授权变化，未发送；请核对后重试",UpdateTime=DateTime.Now}).Where(x=>x.Id==delivery.Id).ExecuteCommandAsync();return;}
+            }
             var started = await Db.Updateable<EmailPushDeliveryEntity>()
                 .SetColumns(x => new EmailPushDeliveryEntity
                 {

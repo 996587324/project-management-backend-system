@@ -33,7 +33,7 @@ public sealed partial class WorkTaskService
             Scope(actor, "dispatch");
             if (query.Purpose is not ("assignee" or "reviewer" or "leader") || !string.IsNullOrWhiteSpace(query.TaskId)) throw new UnauthorizedAccessException("个人凭证只能查询下派候选人员");
         }
-        if (query.Purpose is not ("assignee" or "reviewer" or "leader" or "dispatcher" or "admin-user"))
+        if (query.Purpose is not ("assignee" or "reviewer" or "leader" or "dispatcher" or "admin-user" or "member"))
             throw new ArgumentException("无效人员选择用途");
         using var db = scope.GetConnection("calmadmin").CopyNew();
         var own = await Grants(db, actor);
@@ -41,9 +41,14 @@ public sealed partial class WorkTaskService
         var groups = await db.Queryable<WorkGroup>().Where(x => x.AppCode == actor.AppCode).ToListAsync();
         var members = await db.Queryable<WorkMember>().Where(x => x.AppCode == actor.AppCode && x.Enabled).ToListAsync();
         WorkTask? task = null;
-        if (query.Purpose == "admin-user")
+        if (query.Purpose is "admin-user" or "member")
         {
             if (!isAdmin) throw new UnauthorizedAccessException("没有人员配置权限");
+            if (query.Purpose == "member")
+            {
+                if (!groups.Any(x => x.Id == query.GroupId && x.Enabled)) throw new ArgumentException("请先选择有效工作组");
+                await Admin(db, actor, query.GroupId);
+            }
         }
         else if (!string.IsNullOrWhiteSpace(query.TaskId))
         {
@@ -65,7 +70,7 @@ public sealed partial class WorkTaskService
             if (!allowed) throw new UnauthorizedAccessException("请先选择有下派权限的工作组");
         }
 
-        if (query.Purpose != "admin-user")
+        if (query.Purpose is not ("admin-user" or "member"))
         {
             if (!groups.Any(x => x.Id == query.GroupId && x.Enabled)) throw new ArgumentException("工作组不存在或已停用");
             if (query.Purpose != "assignee" && (string.IsNullOrWhiteSpace(query.AssigneeId)
@@ -78,9 +83,10 @@ public sealed partial class WorkTaskService
         }
 
         var keyword = Text(query.Keyword, 128, "搜索词");
-        var appUsers = await db.Queryable<SysUserApplicationEntity>().Where(x => x.AppCode == actor.AppCode && x.Enabled).Select(x => x.UserId).ToListAsync();
+        var appUsers = await RoleApplicationAccess.AdmittedUsersAsync(db, actor.AppCode);
         // 姓名/账号先在数据库搜索；权限和用途再逐项判断，分页总数只包含可见人员。
-        var users = await db.Queryable<SysUserInfo>().Where(x => x.Enabled && appUsers.Contains(x.UserId))
+        var directory = query.Purpose == "member";
+        var users = await db.Queryable<SysUserInfo>().Where(x => x.Enabled).WhereIF(!directory, x => appUsers.Contains(x.UserId))
             .WhereIF(keyword.Length > 0, x => x.UserId.Contains(keyword) || x.UserName.Contains(keyword) || x.NickName.Contains(keyword))
             .OrderBy(x => x.UserId).Select(x => new { x.UserId, x.UserName, x.NickName }).ToListAsync();
         var grants = await db.Queryable<WorkGrant>().Where(x => x.AppCode == actor.AppCode && x.Enabled).ToListAsync();
@@ -90,7 +96,7 @@ public sealed partial class WorkTaskService
         async Task<Candidate?> Resolve(string userId, string userName, string? nickName)
         {
             var memberships = members.Where(x => x.UserId == userId).ToList();
-            var groupLabel = string.Join("、", groups.Where(x => memberships.Any(m => m.GroupId == x.Id)).Select(x => x.Name));
+            var groupLabel = string.Join("、", groups.Where(x => (query.Purpose != "member" || x.Id == query.GroupId) && memberships.Any(m => m.GroupId == x.Id)).Select(x => x.Name));
             var person = new WorkActor(new ApplicationAccessContext { UserId = userId, AppCode = actor.AppCode });
             var reason = "";
             if (query.Purpose == "admin-user")
@@ -99,6 +105,11 @@ public sealed partial class WorkTaskService
                 foreach (var member in memberships)
                     if (!allowed && await Has(db, actor, ["work-admin"], member.GroupId, userId)) allowed = true;
                 if (!allowed) return null;
+            }
+            else if (query.Purpose == "member")
+            {
+                if (!appUsers.Contains(userId)) reason = "尚未开通当前应用，请在用户管理中配置应用准入后重新选择";
+                else if (memberships.Any(x => x.GroupId == query.GroupId)) reason = "已是当前工作组成员";
             }
             else if (query.Purpose == "assignee")
             {
@@ -123,7 +134,7 @@ public sealed partial class WorkTaskService
         if (selected == null && !string.IsNullOrWhiteSpace(query.SelectedId))
         {
             var user = await db.Queryable<SysUserInfo>().FirstAsync(x => x.UserId == query.SelectedId);
-            if (user != null && user.Enabled && appUsers.Contains(user.UserId)) selected = await Resolve(user.UserId, user.UserName, user.NickName);
+            if (user != null && user.Enabled && (directory || appUsers.Contains(user.UserId))) selected = await Resolve(user.UserId, user.UserName, user.NickName);
             if (selected == null && task != null && new[] { task.AssigneeId, task.DispatcherId, task.ReviewerId, task.SummaryLeaderId }.Contains(query.SelectedId))
                 selected = new Candidate(query.SelectedId, user?.NickName ?? user?.UserName ?? query.SelectedId, query.SelectedId, "", true, "原负责人已停用、移出工作组或不再符合授权，请重新选择");
         }

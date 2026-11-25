@@ -122,6 +122,7 @@ public sealed partial class ProcessBoardAgentExecutor
         var definitions = await board.GetDefinitionsAsync(access);
         var line = definitions.FirstOrDefault(item => item.Id == Id(args) && item.Kind == "Line" && item.Enabled)
             ?? throw new ArgumentException("工艺线体不存在、已停用或未授权");
+        access = ProcessBoardAccess.ForLine(access, line.Id);
         if (!definitions.Any(item => item.Id == line.ParentId && item.Kind == "Region" && item.Enabled))
             throw new ArgumentException("所属区域不存在或已停用");
         var targets = definitions.Where(item => item.Enabled && (item.Id == line.Id || item.Kind == "Card" && item.ParentId == line.Id));
@@ -158,13 +159,14 @@ public sealed partial class ProcessBoardAgentExecutor
 
     private static void RequireSources(ApplicationAccessContext access, ProcessFieldDefinition field)
     {
-        if (field.FixedText == null) ProcessBoardService.RequireSource(access, field.Source);
-        foreach (var source in field.Variables.Values) ProcessBoardService.RequireSource(access, source);
+        ProcessBoardAccess.RequireField(access, field);
     }
 
     private async Task<object> ConfigHistoryAsync(ApplicationAccessContext access, JsonElement args)
     {
         var definition = await GetDefinitionAsync(access, Id(args));
+        if (definition.Kind is "Line" or "Card")
+            access = ProcessBoardAccess.ForLine(access, definition.Kind == "Line" ? definition.Id : definition.ParentId);
         var query = Db.Queryable<ProcessBoardConfigAuditEntity>().Where(item => item.ConfigId == definition.Id);
         if (args.TryGetProperty("version", out var version))
         {

@@ -45,6 +45,10 @@ public sealed class SystemApplicationAccessFilter(ISystemApplicationService appl
                 var access = await applications.GetAccessAsync(context.HttpContext.User,
                     action.ControllerName != "SystemApplications");
                 context.HttpContext.Items[typeof(ApplicationAccessContext)] = access;
+                if ((action.ControllerName == "Role" && action.ActionName is "CreateRole" or "UpdateRole" or "DeleteRole" or "SaveRolePermission" ||
+                     action.ControllerName == "UserInfo" && action.ActionName is "AddUser" or "UpdateUser" or "DeleteUser" or "SaveUserPermission") &&
+                    !access.PlatformAdministrator)
+                    throw new UnauthorizedAccessException("仅平台管理员可变更账号与角色授权");
                 if (!IsScopedEndpoint(action))
                 {
                     if (access.AppCode is not ("A" or "B") || !access.AllResources)
@@ -86,7 +90,7 @@ public sealed class SystemApplicationAccessFilter(ISystemApplicationService appl
 
     private static bool IsScopedEndpoint(ControllerActionDescriptor action) =>
         action.ControllerName == "UserProfile" && action.ActionName is "GetAvatarInfo" or "GetAvatar" or "UploadAvatar" or "ResetAvatar" ||
-        action.ControllerName is "WorkTasks" or "WorkTaskAdmin" or "WorkTaskKeys" or "WorkTaskUploads" or "WorkTaskAttachments" or "SystemApplications" or "SharedData" or "SourceCatalog" or "ProcessBoard" or "WeChatClawBotAi" or "WeChatClawBot" or "EmailPush" or "WeChatPushQueue" or "HourlyProduction" ||
+        action.ControllerName is "EdgeRealtimeHistory" or "WorkTasks" or "WorkTaskAdmin" or "WorkTaskKeys" or "WorkTaskUploads" or "WorkTaskAttachments" or "SystemApplications" or "SharedData" or "SourceCatalog" or "ProcessBoard" or "WeChatClawBotAi" or "WeChatClawBot" or "EmailPush" or "WeChatPushQueue" or "HourlyProduction" ||
         action.ControllerName == "UserInfo" && action.ActionName == "GetUserInfo" ||
         action.ControllerName == "Menu" && action.ActionName == "GetMenuTree" ||
         action.ControllerName == "UserActivity" && action.ActionName is "Heartbeat" or "Logout" or "RecordOperation";

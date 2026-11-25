@@ -48,6 +48,7 @@ public sealed class EmailPushSettingEntity
 [SugarIndex("IX_EmailPushTask_CreatorTime", nameof(CreatedBy), OrderByType.Asc, nameof(CreateTime), OrderByType.Desc, false)]
 public sealed class EmailPushTaskEntity
 {
+    [SugarColumn(Length=16,IsNullable=true)] public string? GuideVersion { get; set; }
     [SugarColumn(IsPrimaryKey = true, IsIdentity = true)]
     public long Id { get; set; }
     [SugarColumn(Length = 64, DefaultValue = " ")]

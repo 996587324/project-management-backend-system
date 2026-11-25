@@ -11,9 +11,9 @@ public sealed partial class ProcessBoardService
         var row = await Db.Queryable<ProcessBoardConfigEntity>().InSingleAsync(cardId);
         if (row?.Kind is not ("Card" or "Line") || !CanReadLine(access, row.Kind == "Line" ? row.Id : row.ParentId))
             throw new UnauthorizedAccessException("没有该工艺卡片/线体参数授权");
+        access = ProcessBoardAccess.ForLine(ProcessBoardAccess.ForOperation(access), row.Kind == "Line" ? row.Id : row.ParentId);
         var field = Read(row).Fields.FirstOrDefault(x => x.Code == fieldCode) ?? throw new ArgumentException("参数不存在");
-        if (field.FixedText == null) RequireSource(access, field.Source);
-        foreach (var source in field.Variables.Values) RequireSource(access, source);
+        ProcessBoardAccess.RequireField(access, field);
         // 历史输入可能来自之前绑定的另一设备；不把旧授权数据泄漏给只拥有当前来源的用户。
         if (!access.AllResources)
         {
@@ -23,8 +23,7 @@ public sealed partial class ProcessBoardService
                 var historical = Newtonsoft.Json.JsonConvert.DeserializeObject<ProcessBoardDefinition>(version.DefinitionJson)!
                     .Fields.FirstOrDefault(x => x.Code == fieldCode);
                 if (historical == null) continue;
-                if (historical.FixedText == null) RequireSource(access, historical.Source);
-                foreach (var source in historical.Variables.Values) RequireSource(access, source);
+                ProcessBoardAccess.RequireField(access, historical);
             }
         }
     }
@@ -37,6 +36,8 @@ public sealed partial class ProcessBoardService
 
     public async Task<object> GetPushTasksAsync(ApplicationAccessContext access, long lineId, int page)
     {
+        access = ProcessBoardAccess.ForLine(ProcessBoardAccess.ForOperation(access, write: true), lineId);
+        if (!access.HasPermission("ProcessBoardConfig")) throw new UnauthorizedAccessException("没有工艺看板配置权限");
         if (!CanReadLine(access, lineId)) throw new UnauthorizedAccessException("没有该工艺线体授权");
         using var operation = DatabaseOperationScope.Begin(scope);
         if (!access.AllResources)

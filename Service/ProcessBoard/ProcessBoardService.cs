@@ -15,8 +15,11 @@ public sealed partial class ProcessBoardService(
     private static readonly SemaphoreSlim CaptureGate = new(1, 1);
     private ISqlSugarClient Db => DatabaseOperationScope.GetConnection(scope, "calmadmin");
 
-    public static bool CanReadLine(ApplicationAccessContext access, long lineId) =>
-        access.AllResources || access.LineCodes.Contains($"process:{lineId}");
+    public static bool CanReadLine(ApplicationAccessContext access, long lineId)
+    {
+        var operation = ProcessBoardAccess.ForOperation(access);
+        return operation.AllResources || operation.LineCodes.Contains($"process:{lineId}");
+    }
 
     public static ProcessBoardDefinition Read(ProcessBoardConfigEntity row)
     {
@@ -29,6 +32,7 @@ public sealed partial class ProcessBoardService(
 
     public async Task<List<ProcessBoardDefinition>> GetDefinitionsAsync(ApplicationAccessContext access)
     {
+        access = ProcessBoardAccess.ForOperation(access);
         using var operation = DatabaseOperationScope.Begin(scope);
         var rows = await Db.Queryable<ProcessBoardConfigEntity>().OrderBy(x => x.Sort).ToListAsync();
         var lines = rows.Where(x => x.Kind == "Line" && CanReadLine(access, x.Id)).ToArray();
@@ -36,12 +40,22 @@ public sealed partial class ProcessBoardService(
         var regionIds = lines.Select(x => x.ParentId).ToHashSet();
         return rows.Where(x => access.AllResources || x.Kind == "Line" && lineIds.Contains(x.Id) ||
                 x.Kind == "Card" && lineIds.Contains(x.ParentId) || x.Kind == "Region" && regionIds.Contains(x.Id))
-            .Select(Read).ToList();
+            .Select(row =>
+            {
+                var definition = Read(row);
+                var lineId = row.Kind == "Line" ? row.Id : row.Kind == "Card" ? row.ParentId : 0;
+                var write = ProcessBoardAccess.ForLine(ProcessBoardAccess.ForOperation(access, write: true), lineId);
+                definition.CanConfigure = write.HasPermission("ProcessBoardConfig") &&
+                    (write.AllResources || write.LineCodes.Contains($"process:{lineId}"));
+                return definition;
+            }).ToList();
     }
 
     public async Task<ProcessBoardDefinition> SaveAsync(ApplicationAccessContext access, ProcessBoardDefinition definition)
     {
+        access = ProcessBoardAccess.ForOperation(access, write: true);
         if (!access.HasPermission("ProcessBoardConfig")) throw new UnauthorizedAccessException("没有工艺看板配置权限");
+        definition.CanConfigure = null;
         using var catalogOperation = DatabaseOperationScope.Begin(scope);
         await using var catalogLease = await EdgeModelFieldCatalogGuard.EnterAsync(Db);
         await WriteGate.WaitAsync();
@@ -49,6 +63,7 @@ public sealed partial class ProcessBoardService(
         {
             using var operation = DatabaseOperationScope.Begin(scope);
             await ValidateAsync(access, definition);
+            access = ProcessBoardAccess.ForDefinition(access, definition);
             var old = definition.Id == 0 ? null : await Db.Queryable<ProcessBoardConfigEntity>().InSingleAsync(definition.Id);
             if (definition.Id != 0 && old == null) throw new ArgumentException("配置不存在");
             if (old != null && (old.Kind != definition.Kind || old.ParentId != definition.ParentId))
@@ -215,6 +230,8 @@ public sealed partial class ProcessBoardService(
 
     public async Task SaveSettingAsync(ApplicationAccessContext access, ProcessBoardSetting setting)
     {
+        access = ProcessBoardAccess.ForOperation(access, write: true);
+        if (!access.HasPermission("ProcessBoardConfig")) throw new UnauthorizedAccessException("没有工艺看板配置权限");
         if (!access.PlatformAdministrator) throw new UnauthorizedAccessException("只有平台管理员可以修改采样、保留和共享发送间隔");
         if (setting.SampleIntervalSeconds is < 1 or > 3600 || setting.RetentionHours is < 1 or > 8760)
             throw new ArgumentException("采样间隔为 1～3600 秒，保留时间为 1～8760 小时");

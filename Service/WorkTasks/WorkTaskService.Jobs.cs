@@ -21,7 +21,8 @@ public sealed partial class WorkTaskService
             foreach (var item in events)
             {
                 var task=await db.Queryable<WorkTask>().FirstAsync(x => x.Id == item.TaskId && x.AppCode == item.AppCode);
-                if (task != null && task.Status != "Draft")
+                var manualTarget = item.Action == "push" ? JsonSerializer.Deserialize<WorkTask>(item.SnapshotJson, Json) : null;
+                if (task != null && task.Status != "Draft" && (item.Action != "push" || task.Status != "Cancelled" && manualTarget?.AssigneeId == task.AssigneeId))
                 {
                     var collaborators=await db.Queryable<WorkTaskParticipant>().Where(x=>x.AppCode==task.AppCode && x.TaskId==task.Id && x.Enabled && x.CreatedAtUtc<=item.CreatedAtUtc).Select(x=>x.UserId).ToListAsync();
                     foreach (var (recipient, perspective) in new[] { (task.AssigneeId,"Employee"), (task.SummaryLeaderId,"Leader"), (task.ReviewerId,"Leader") }.Concat(collaborators.Select(x=>(x,"Employee"))).Distinct())
@@ -29,9 +30,10 @@ public sealed partial class WorkTaskService
                         if (string.IsNullOrEmpty(recipient)) continue;
                         var actor=new WorkActor(new ApplicationAccessContext { UserId=recipient, AppCode=task.AppCode });
                         if (!await CanRead(db, actor, task)) continue;
-                        await AddDelivery(db, item.AppCode, item.Id, recipient, perspective, "Inbox");
-                        var snapshot= item.Action == "dispatch" ? JsonSerializer.Deserialize<WorkTask>(item.SnapshotJson,Json) : null;
-                        if (item.Action == "dispatch" && item.PushRequested && perspective == "Employee" && snapshot?.AssigneeId == task.AssigneeId)
+                        if (item.Action != "push" || perspective == "Employee")
+                            await AddDelivery(db, item.AppCode, item.Id, recipient, perspective, "Inbox");
+                        var snapshot= item.Action is "dispatch" or "push" ? JsonSerializer.Deserialize<WorkTask>(item.SnapshotJson,Json) : null;
+                        if ((item.Action is "dispatch" or "push") && task.Status != "Cancelled" && item.PushRequested && perspective == "Employee" && snapshot?.AssigneeId == task.AssigneeId)
                         {
                             var rule = await db.Queryable<WorkNotificationRule>().FirstAsync(x => x.AppCode == item.AppCode);
                             foreach (var channel in (rule?.Channels ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Where(x => x is "Email" or "WeChat").Distinct())

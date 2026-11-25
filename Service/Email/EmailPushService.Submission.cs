@@ -74,7 +74,7 @@ public sealed partial class EmailPushService
             throw new ArgumentException("存在已停用、不存在或邮箱无效的接收用户，请重新选择");
         var task = new EmailPushTaskEntity
         {
-            RequestKey = requestKey, PayloadHash = payloadHash, CreatedBy = createdBy,
+            GuideVersion = source == "WorkTask" ? WorkTaskMailAttachments.CurrentVersion : null, RequestKey = requestKey, PayloadHash = payloadHash, CreatedBy = createdBy,
             AppCode = appCode, Source = source, Subject = dto.Subject.Trim(), Body = dto.Body
         };
         var transaction = await Db.Ado.UseTranAsync(async () =>

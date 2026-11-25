@@ -64,6 +64,7 @@ public sealed class ExternalToolDefinitionDto
 
 public sealed class ExternalToolCallerContext
 {
+    public bool IsProcessBoardAccess { get; set; }
     /// <summary>
     /// 内网直连模式：不校验客户端凭据、权限范围或资源编码白名单。
     /// 仍保留该标记，以便执行记录明确标识此次调用来源。

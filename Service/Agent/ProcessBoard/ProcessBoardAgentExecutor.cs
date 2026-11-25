@@ -84,6 +84,7 @@ public sealed partial class ProcessBoardAgentExecutor(
             !access.UserId.Equals(context.UserId, StringComparison.OrdinalIgnoreCase) ||
             access.AppCode is not ("A" or "B"))
             throw new UnauthorizedAccessException("Agent调用用户与当前系统授权不一致");
+        access = ProcessBoardAccess.ForOperation(access, write);
         if (write ? !access.HasPermission("ProcessBoardConfig") :
             !access.HasPermission("ProcessBoard") && !access.HasPermission("ProcessBoardConfig"))
             throw new UnauthorizedAccessException(write ? "没有工艺看板配置权限" : "没有工艺看板查看权限");

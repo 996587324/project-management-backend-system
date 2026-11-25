@@ -112,6 +112,24 @@ app.Use(async (context, next) =>
 #endregion
 app.MapControllers();
 app.MapMcp("/mcp/v2").AllowAnonymous();
+app.MapMcp("/mcp/process-board").RequireAuthorization("McpAccess");
+app.MapGet("/mcp/process-board/exports/{id:long}", async (HttpContext context, long id,
+    ISystemApplicationService applications, IProcessBoardService board) =>
+{
+    try
+    {
+        if (context.User.FindFirst("TokenPurpose")?.Value != "mcp") return Results.StatusCode(403);
+        var access = Service.ProcessBoardAccess.ForOperation(await applications.GetAccessAsync(context.User, true), false, "process.read");
+        if (!(access.McpScopes.Contains("*") || access.McpScopes.Contains("process.read")) ||
+            !access.HasPermission("ProcessBoard") && !access.HasPermission("ProcessBoardConfig"))
+            return Results.StatusCode(403);
+        var path = await board.GetExportFileAsync(access, id);
+        context.Response.Headers.XContentTypeOptions = "nosniff";
+        return Results.File(path, "text/csv; charset=utf-8", $"工艺参数-{id}.csv");
+    }
+    catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+    catch (InvalidOperationException) { return Results.StatusCode(409); }
+}).RequireAuthorization("McpAccess");
 app.MapMcp("/mcp/work-tasks").AllowAnonymous(); // 上面的个人凭证中间件保护整个协议入口。
 app.MapGet("/mcp/work-tasks/files/{id}", async (HttpContext context, string id, IWorkTaskService service) =>
 {

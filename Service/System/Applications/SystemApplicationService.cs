@@ -16,7 +16,7 @@ using SqlSugar;
 namespace Service;
 
 /// <summary>统一会话、系统票据与授权。授权每次读取数据库，不把权限永久写死在 JWT 中。</summary>
-public sealed class SystemApplicationService : ISystemApplicationService
+public sealed partial class SystemApplicationService : ISystemApplicationService
 {
     public const string McpAudience = "calmadmin-external-tools";
     private readonly SqlSugarScope _scope;
@@ -77,81 +77,86 @@ public sealed class SystemApplicationService : ISystemApplicationService
         var platformAdministrator = await Db.Queryable<SysPlatformAdministratorEntity>()
             .AnyAsync(x => x.UserId == user.UserId);
         var appCode = principal.FindFirst("AppCode")?.Value ?? string.Empty;
-        SysUserApplicationEntity? grant = null;
-        var permissions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrEmpty(appCode))
-        {
-            await GetApplicationAsync(appCode);
-            grant = await Db.Queryable<SysUserApplicationEntity>()
-                .FirstAsync(x => x.UserId == user.UserId && x.AppCode == appCode && x.Enabled);
-            if (grant == null) throw new UnauthorizedAccessException("当前系统授权已被撤销");
-            permissions = Parse(grant.PermissionsJson);
-            if (appCode == "A" && grant.UseLegacyPermissions)
-            {
-                permissions.UnionWith(user.PermissionKeyList);
-                var roles = await Db.Queryable<SysRole>().Where(x => x.enabled).ToListAsync();
-                foreach (var role in roles.Where(x => user.RoleList.Contains(x.roleCode)))
-                    permissions.UnionWith(role.permissionKeyList);
-            }
-        }
-        else if (requireApplication)
-        {
+        if (string.IsNullOrEmpty(appCode) && requireApplication)
             throw new UnauthorizedAccessException("请先在控制台选择系统");
-        }
 
-        await WorkTaskAccessProjection.ApplyAsync(Db, permissions, user.UserId, appCode, platformAdministrator);
-        return new ApplicationAccessContext
-        {
-            UserId = user.UserId, UserName = user.UserName, SessionId = sessionId, AppCode = appCode,
-            PlatformAdministrator = platformAdministrator,
-            AllResources = grant?.AllResources ?? false,
-            Permissions = permissions,
-            McpScopes = Parse(grant?.McpScopesJson),
-            LineCodes = Parse(grant?.LineCodesJson),
-            ProjectCodes = Parse(grant?.ProjectCodesJson),
-            DeviceCodes = Parse(grant?.DeviceCodesJson),
-            SourceKeys = Parse(grant?.SourceKeysJson, StringComparer.Ordinal)
-        };
+        return await BuildAccessAsync(user, appCode, platformAdministrator, sessionId);
     }
 
     public async Task<ApplicationAccessContext> GetChannelAccessAsync(string userId, string appCode)
     {
         using var operation = DatabaseOperationScope.Begin(_scope);
         var user = await FindUserAsync(userId);
-        await GetApplicationAsync(appCode);
-        var grant = await Db.Queryable<SysUserApplicationEntity>()
-            .FirstAsync(x => x.UserId == user.UserId && x.AppCode == appCode && x.Enabled)
-            ?? throw new UnauthorizedAccessException("该用户没有当前系统授权");
-        var permissions = Parse(grant.PermissionsJson);
-        if (appCode == "A" && grant.UseLegacyPermissions)
+        if (string.IsNullOrWhiteSpace(appCode)) throw new UnauthorizedAccessException("请选择系统");
+        var platformAdministrator = await Db.Queryable<SysPlatformAdministratorEntity>()
+            .AnyAsync(x => x.UserId == user.UserId);
+        return await BuildAccessAsync(user, appCode, platformAdministrator);
+    }
+
+    private async Task<ApplicationAccessContext> BuildAccessAsync(
+        SysUserInfo user, string appCode, bool platformAdministrator, string sessionId = "")
+    {
+        ApplicationGrantDto? grant = null;
+        if (!string.IsNullOrEmpty(appCode))
         {
-            permissions.UnionWith(user.PermissionKeyList);
-            var roles = await Db.Queryable<SysRole>().Where(x => x.enabled).ToListAsync();
-            foreach (var role in roles.Where(x => user.RoleList.Contains(x.roleCode)))
-                permissions.UnionWith(role.permissionKeyList);
+            await GetApplicationAsync(appCode);
+            grant = await ResolveGrantAsync(user, appCode);
+            if (grant is not { Enabled: true })
+                throw new UnauthorizedAccessException("当前系统授权已被撤销或尚未开通");
         }
-        await WorkTaskAccessProjection.ApplyAsync(Db, permissions, user.UserId, appCode,
-            await Db.Queryable<SysPlatformAdministratorEntity>().AnyAsync(x => x.UserId == user.UserId));
+        var permissions = new HashSet<string>(grant?.Permissions ?? [], StringComparer.OrdinalIgnoreCase);
+        await WorkTaskAccessProjection.ApplyAsync(Db, permissions, user.UserId, appCode, platformAdministrator);
         return new ApplicationAccessContext
         {
-            UserId = user.UserId, UserName = user.UserName, AppCode = appCode,
-            AllResources = grant.AllResources, Permissions = permissions,
-            McpScopes = Parse(grant.McpScopesJson), LineCodes = Parse(grant.LineCodesJson),
-            ProjectCodes = Parse(grant.ProjectCodesJson), DeviceCodes = Parse(grant.DeviceCodesJson),
-            SourceKeys = Parse(grant.SourceKeysJson, StringComparer.Ordinal),
-            PlatformAdministrator = await Db.Queryable<SysPlatformAdministratorEntity>().AnyAsync(x => x.UserId == user.UserId)
+            UserId = user.UserId, UserName = user.UserName, SessionId = sessionId, AppCode = appCode,
+            PlatformAdministrator = platformAdministrator,
+            GrantRules = grant?.GrantRules,
+            AllResources = grant?.AllResources ?? false,
+            Permissions = permissions,
+            McpScopes = new(grant?.McpScopes ?? [], StringComparer.OrdinalIgnoreCase),
+            LineCodes = new(grant?.LineCodes ?? [], StringComparer.OrdinalIgnoreCase),
+            ProjectCodes = new(grant?.ProjectCodes ?? [], StringComparer.OrdinalIgnoreCase),
+            DeviceCodes = new(grant?.DeviceCodes ?? [], StringComparer.OrdinalIgnoreCase),
+            SourceKeys = new(grant?.SourceKeys ?? [], StringComparer.Ordinal)
         };
+    }
+
+    private async Task<ApplicationGrantDto?> ResolveGrantAsync(SysUserInfo user, string appCode)
+    {
+        var direct = await Db.Queryable<SysUserApplicationEntity>()
+            .FirstAsync(x => x.UserId == user.UserId && x.AppCode == appCode);
+        if (direct != null && !await Db.Queryable<SysUserRoleApplicationCutoverEntity>()
+                .AnyAsync(x => x.UserId == user.UserId && x.AppCode == appCode))
+            return await EffectiveDirectGrantAsync(user, direct);
+
+        var bindings = RoleApplicationAccess.ForUser(await RoleApplicationAccess.LoadAsync(Db, appCode), user);
+        return RoleApplicationAccess.Combine(bindings, appCode);
+    }
+
+    private async Task<ApplicationGrantDto> EffectiveDirectGrantAsync(SysUserInfo user, SysUserApplicationEntity direct)
+    {
+        var grant = ToDto(direct);
+        if (direct.AppCode == "A" && direct.UseLegacyPermissions)
+        {
+            var roles = await Db.Queryable<SysRole>().Where(x => x.enabled).ToListAsync();
+            grant.Permissions = grant.Permissions.Concat(user.PermissionKeyList)
+                .Concat(roles.Where(x => user.RoleList.Contains(x.roleCode)).SelectMany(x => x.permissionKeyList))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        return grant;
     }
 
     public async Task<List<SysApplicationEntity>> GetApplicationsAsync(ClaimsPrincipal principal)
     {
         using var operation = DatabaseOperationScope.Begin(_scope);
         var access = await GetAccessAsync(principal);
-        var grants = await Db.Queryable<SysUserApplicationEntity>()
-            .Where(x => x.UserId == access.UserId && x.Enabled).ToListAsync();
-        var codes = grants.Select(x => x.AppCode).ToHashSet();
-        return (await Db.Queryable<SysApplicationEntity>().Where(x => x.Enabled).OrderBy(x => x.Sort).ToListAsync())
-            .Where(x => codes.Contains(x.AppCode)).ToList();
+        var user = await FindUserAsync(access.UserId);
+        var applications = await Db.Queryable<SysApplicationEntity>().Where(x => x.Enabled).OrderBy(x => x.Sort).ToListAsync();
+        var result = new List<SysApplicationEntity>();
+        foreach (var application in applications)
+            if ((await ResolveGrantAsync(user, application.AppCode)) is { Enabled: true })
+                result.Add(application);
+        return result;
     }
 
     public async Task<object> CreateTicketAsync(ClaimsPrincipal principal, ApplicationTicketRequest request)
@@ -159,8 +164,7 @@ public sealed class SystemApplicationService : ISystemApplicationService
         using var operation = DatabaseOperationScope.Begin(_scope);
         var access = await GetAccessAsync(principal);
         var application = await GetApplicationAsync(request.AppCode);
-        if (!await Db.Queryable<SysUserApplicationEntity>()
-                .AnyAsync(x => x.UserId == access.UserId && x.AppCode == application.AppCode && x.Enabled))
+        if (!await RoleApplicationAccess.IsAdmittedAsync(Db, access.UserId, application.AppCode))
             throw new UnauthorizedAccessException("没有该系统的入口权限");
         if (string.IsNullOrEmpty(request.CodeChallenge) || request.CodeChallenge.Length != 43 || request.CodeChallenge.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
             throw new ArgumentException("只接受 S256 PKCE challenge");
@@ -197,7 +201,7 @@ public sealed class SystemApplicationService : ISystemApplicationService
             throw new UnauthorizedAccessException("统一登录会话已失效");
         var user = await FindUserAsync(session.UserId);
         var application = await GetApplicationAsync(row.AppCode);
-        if (!await Db.Queryable<SysUserApplicationEntity>().AnyAsync(x => x.UserId == user.UserId && x.AppCode == row.AppCode && x.Enabled))
+        if (!await RoleApplicationAccess.IsAdmittedAsync(Db, user.UserId, row.AppCode))
             throw new UnauthorizedAccessException("系统授权已被撤销");
         return new
         {
@@ -288,15 +292,24 @@ public sealed class SystemApplicationService : ISystemApplicationService
     {
         using var operation = DatabaseOperationScope.Begin(_scope);
         await RequireAdministratorAsync(principal);
+        var actorId = (await GetAccessAsync(principal)).UserId;
+        await WithAuthorizationTransactionAsync(() => SaveGrantCoreAsync(principal, grant, actorId));
+    }
+
+    private async Task SaveGrantCoreAsync(ClaimsPrincipal principal, ApplicationGrantDto grant, string? actorUserId = null)
+    {
         await FindUserAsync(grant.UserId, allowDisabled: true);
         var application = await Db.Queryable<SysApplicationEntity>().FirstAsync(x => x.AppCode == grant.AppCode);
         if (application == null) throw new ArgumentException("系统不存在");
         grant.AppCode = application.AppCode;
-        var actor = await GetAccessAsync(principal);
-        if (grant.UserId == actor.UserId && grant.AppCode == "A" && !grant.Enabled)
+        actorUserId ??= (await GetAccessAsync(principal)).UserId;
+        if (grant.UserId == actorUserId && grant.AppCode == "A" && !grant.Enabled)
             throw new ArgumentException("不能撤销自己用于管理统一授权的 A 入口");
         if (grant.UseLegacyPermissions && grant.AppCode != "A") throw new ArgumentException("B 不能继承 A 的历史角色权限");
         var existing = await Db.Queryable<SysUserApplicationEntity>().FirstAsync(x => x.UserId == grant.UserId && x.AppCode == grant.AppCode);
+        if (await Db.Queryable<SysUserRoleApplicationCutoverEntity>()
+                .AnyAsync(x => x.UserId == grant.UserId && x.AppCode == grant.AppCode))
+            throw new ArgumentException("该账号在此系统已切换为角色授权，请在角色管理调整");
         var entity = new SysUserApplicationEntity
         {
             Id = existing?.Id ?? 0, UserId = grant.UserId, AppCode = grant.AppCode,
@@ -309,6 +322,43 @@ public sealed class SystemApplicationService : ISystemApplicationService
         };
         if (existing == null) await Db.Insertable(entity).ExecuteCommandAsync();
         else await Db.Updateable(entity).ExecuteCommandAsync();
+    }
+
+    public async Task<int> SaveGrantsAsync(ClaimsPrincipal principal, ApplicationGrantBatchDto request)
+    {
+        using var operation = DatabaseOperationScope.Begin(_scope);
+        await RequireAdministratorAsync(principal);
+        if (!request.Confirm) throw new ArgumentException("请确认批量授权");
+        if (request.Mode is not ("Append" or "Replace")) throw new ArgumentException("无效授权模式");
+        var ids = request.UserIds.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (ids.Length is < 1 or > 1000) throw new ArgumentException("每次请选择1至1000个账号");
+        var actorId = (await GetAccessAsync(principal)).UserId;
+        var tx = await Db.Ado.UseTranAsync(async () =>
+        {
+            foreach (var id in ids)
+            {
+                var old = await Db.Queryable<SysUserApplicationEntity>().FirstAsync(x => x.UserId == id && x.AppCode == request.Grant.AppCode);
+                var current = old == null ? new ApplicationGrantDto { Enabled = false } : ToDto(old);
+                List<string> Values(List<string> original, List<string> incoming) => request.Mode == "Append"
+                    ? original.Concat(incoming).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : incoming.ToList();
+                var value = new ApplicationGrantDto
+                {
+                    UserId = id, AppCode = request.Grant.AppCode,
+                    Enabled = request.Enabled ?? current.Enabled,
+                    UseLegacyPermissions = request.UseLegacyPermissions ?? current.UseLegacyPermissions,
+                    AllResources = request.AllResources ?? current.AllResources,
+                    Permissions = Values(current.Permissions, request.Grant.Permissions),
+                    McpScopes = Values(current.McpScopes, request.Grant.McpScopes),
+                    LineCodes = Values(current.LineCodes, request.Grant.LineCodes),
+                    ProjectCodes = Values(current.ProjectCodes, request.Grant.ProjectCodes),
+                    DeviceCodes = Values(current.DeviceCodes, request.Grant.DeviceCodes),
+                    SourceKeys = request.Mode == "Append" ? current.SourceKeys.Concat(request.Grant.SourceKeys).Distinct(StringComparer.Ordinal).ToList() : request.Grant.SourceKeys.ToList()
+                };
+                await SaveGrantCoreAsync(principal, value, actorId);
+            }
+        });
+        if (!tx.IsSuccess) throw tx.ErrorException ?? new InvalidOperationException("批量授权失败");
+        return ids.Length;
     }
 
     public async Task<object> GetAdministrationAsync(ClaimsPrincipal principal)

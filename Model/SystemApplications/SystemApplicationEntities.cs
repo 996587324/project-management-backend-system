@@ -105,3 +105,54 @@ public sealed class SysApplicationMigrationEntity
     public string Version { get; set; } = string.Empty;
     public DateTime CompletedAtUtc { get; set; }
 }
+
+/// <summary>Explicitly applied snapshots; never linked to existing account grants.</summary>
+[SugarTable("SysApplicationGrantTemplate")]
+public sealed class SysApplicationGrantTemplateEntity
+{
+    [SugarColumn(IsPrimaryKey = true, Length = 64)] public string Id { get; set; } = "";
+    [SugarColumn(ColumnDataType = "nvarchar(128)")] public string Name { get; set; } = "";
+    [SugarColumn(Length = 32)] public string AppCode { get; set; } = "";
+    [SugarColumn(ColumnDataType = "nvarchar(max)")] public string DefinitionJson { get; set; } = "{}";
+    public int Version { get; set; } = 1;
+    public DateTime UpdatedAtUtc { get; set; }
+}
+
+[SugarTable("SysRoleApplication")]
+public sealed class SysRoleApplicationEntity
+{
+    [SugarColumn(ColumnDataType = "nvarchar(max)", IsNullable = true)] public string? ScopeJson { get; set; }
+    [SugarColumn(Length = 64, IsNullable = true)] public string? ResourceGroupId { get; set; }
+    [SugarColumn(IsPrimaryKey = true, Length = 64)] public string RoleCode { get; set; } = "";
+    [SugarColumn(IsPrimaryKey = true, Length = 32)] public string AppCode { get; set; } = "";
+    [SugarColumn(Length = 64)] public string TemplateId { get; set; } = "";
+}
+
+[SugarTable("SysApplicationResourceGroup")]
+public sealed class SysApplicationResourceGroupEntity
+{
+    [SugarColumn(IsPrimaryKey = true, Length = 64)] public string Id { get; set; } = "";
+    [SugarColumn(ColumnDataType = "nvarchar(128)")] public string Name { get; set; } = "";
+    [SugarColumn(Length = 32)] public string AppCode { get; set; } = "AB";
+    [SugarColumn(ColumnDataType = "nvarchar(max)")] public string ScopeJson { get; set; } = "{}";
+    public int Version { get; set; } = 1;
+}
+
+[SugarTable("SysApplicationAuthorizationRevision")]
+public sealed class SysApplicationAuthorizationRevisionEntity
+{
+    [SugarColumn(IsPrimaryKey = true, Length = 16)] public string Kind { get; set; } = "";
+    [SugarColumn(IsPrimaryKey = true, Length = 64)] public string EntityId { get; set; } = "";
+    [SugarColumn(IsPrimaryKey = true)] public int Version { get; set; }
+    [SugarColumn(ColumnDataType = "nvarchar(max)")] public string DefinitionJson { get; set; } = "{}";
+    [SugarColumn(Length = 64)] public string ActorId { get; set; } = "";
+    public DateTime RecordedAtUtc { get; set; }
+}
+
+/// <summary>Records an explicit per-application switch while keeping the original account grant.</summary>
+[SugarTable("SysUserRoleApplicationCutover")]
+public sealed class SysUserRoleApplicationCutoverEntity
+{
+    [SugarColumn(IsPrimaryKey = true, Length = 64)] public string UserId { get; set; } = "";
+    [SugarColumn(IsPrimaryKey = true, Length = 32)] public string AppCode { get; set; } = "";
+}

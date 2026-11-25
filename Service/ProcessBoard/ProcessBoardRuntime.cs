@@ -11,6 +11,7 @@ public sealed partial class ProcessBoardService
 {
     public async Task<object> GetRuntimeAsync(ApplicationAccessContext access, long lineId)
     {
+        access = ProcessBoardAccess.ForLine(ProcessBoardAccess.ForOperation(access), lineId);
         if (!CanReadLine(access, lineId)) throw new UnauthorizedAccessException("没有该工艺线体授权");
         using var operation = DatabaseOperationScope.Begin(scope);
         var definitions = await GetDefinitionsAsync(access);
@@ -32,8 +33,7 @@ public sealed partial class ProcessBoardService
                 {
                     try
                     {
-                        if (field.FixedText == null) RequireSource(access, field.Source);
-                        foreach (var source in field.Variables.Values) RequireSource(access, source);
+                        ProcessBoardAccess.RequireField(access, field);
                     }
                     catch (UnauthorizedAccessException)
                     {

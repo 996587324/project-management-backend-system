@@ -28,7 +28,7 @@ public sealed class ProcessBoardController(
     private async Task<ApplicationAccessContext> RequireAsync(bool write = false)
     {
         if (!initialization.Ready) throw new InvalidOperationException("工艺看板正在后台准备，请稍后刷新；登录和其他模块不受影响");
-        var access = await applications.GetAccessAsync(User, true);
+        var access = ProcessBoardAccess.ForOperation(await applications.GetAccessAsync(User, true), write);
         if (write ? !access.HasPermission("ProcessBoardConfig") :
             !access.HasPermission("ProcessBoard") && !access.HasPermission("ProcessBoardConfig"))
             throw new UnauthorizedAccessException("没有工艺看板权限");

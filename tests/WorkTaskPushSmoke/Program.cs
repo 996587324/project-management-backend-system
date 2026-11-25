@@ -4,6 +4,7 @@ using Interface;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
 using Model.EmailPush;
+using Model.Agent;
 using Model.SystemApplications;
 using Model.User;
 using Model.WeChatClawBot;
@@ -44,7 +45,7 @@ try {
  WeChatClawBotDatabaseInitializer.Initialize(db);var wxInit=new WeChatPushQueueInitializer(scope);await wxInit.InitializeAsync(default);
  await db.Insertable(new WeChatClawBotAccountEntity{UserId="employee",UserName="employee",Status="Bound",BotToken="test-token",McpPushEnabled=true}).ExecuteCommandAsync();
  await db.Insertable(new WeChatClawBotConversationEntity{UserId="employee",ContextToken="test-context"}).ExecuteCommandAsync();
- var transport=new FakeTransport();var mail=new EmailPushService(scope,emailInit,new FakeSecrets(),transport,apps);
+ var transport=new FakeTransport();var mail=new EmailPushService(scope,emailInit,new FakeSecrets(),transport,apps,DispatchProxy.Create<IAgentModelClient,MailModel>());
  var wx=new WeChatPushQueueService(scope,wxInit,apps,DispatchProxy.Create<IWeChatClawBotService,Probe>());
  using var providers=new ServiceCollection().AddSingleton<IEmailPushService>(mail).AddSingleton<IWeChatPushQueueService>(wx).BuildServiceProvider();
  var jobs=new WorkTaskService(scope,init,apps,Options.Create(new WorkTaskOptions()),providers);
@@ -61,12 +62,30 @@ try {
  Check(email.Status=="Queued"&&wechat.Status=="Queued","dispatch enters real email and WeChat queues");
  Check(await db.Queryable<EmailPushTaskEntity>().CountAsync(x=>x.CreatedBy=="work:"+email.Id)==1&&await db.Queryable<WeChatPushQueueEntity>().CountAsync(x=>x.CreatedBy=="work:"+wechat.Id)==1,"repeat processing does not duplicate channel jobs");
  var m=await db.Queryable<EmailPushTaskEntity>().FirstAsync(x=>x.CreatedBy=="work:"+email.Id);
- Check(m.Subject=="工作任务下派提醒"&&!m.Body.Contains("敏感测试详情XYZ"),"dispatch message contains no task content");
+ Check(m.Subject=="工作任务下派提醒"&&m.Body.Contains("新任务")&&m.GuideVersion=="v2","dispatch email contains task summary and pinned MCP guide");
  await mail.DispatchAsync(default);await jobs.TickAsync(default);
  Check(transport.Count==1&&(await db.Queryable<WorkDelivery>().InSingleAsync(email.Id)).Status=="Sent","email fake transport and delivery status synchronize");
  await db.Updateable<WorkGrant>().SetColumns(x=>x.Enabled==false).Where(x=>x.UserId=="employee"&&x.Role=="worker").ExecuteCommandAsync();
  Check(!await WorkTaskChannelPolicy.AuthorizeAsync(db,"work:"+wechat.Id,"A","employee","WeChat"),"permission revoked before send blocks WeChat");
  await db.Updateable<WorkGrant>().SetColumns(x=>x.Enabled==true).Where(x=>x.UserId=="employee"&&x.Role=="worker").ExecuteCommandAsync();
+ var current=await db.Queryable<WorkTask>().InSingleAsync(quiet.TaskId);
+ var push=new WorkTaskCommand{Action="push",IdempotencyKey="manual-1",ExpectedVersion=current.Version};
+ await service.CommandAsync(actor,current.Id,push);await service.CommandAsync(actor,current.Id,push);
+ await jobs.TickAsync(default);
+ var pushes=await db.Queryable<WorkEvent>().Where(x=>x.TaskId==current.Id&&x.Action=="push").ToListAsync();
+ Check(pushes.Count==1&&(await db.Queryable<WorkTask>().InSingleAsync(current.Id)).Version==current.Version,"manual push is idempotent and does not modify task version");
+ var manualId=pushes.Single().Id;
+ Check(await db.Queryable<WorkDelivery>().CountAsync(x=>x.OriginId==manualId&&x.RecipientId=="employee"&&x.Channel!="Inbox"&&x.Status=="Queued")==2,"manual push queues configured channels independently of daily summary");
+ var manualMail=await db.Queryable<WorkDelivery>().FirstAsync(x=>x.OriginId==manualId&&x.Channel=="Email");var manualOwner="work:"+manualMail.Id;
+ Check(await db.Queryable<EmailPushTaskEntity>().AnyAsync(x=>x.CreatedBy==manualOwner&&x.Subject=="工作任务主动提醒"&&x.GuideVersion=="v2"),"manual email uses summary and WorkBuddy guide");
+ try {await service.CommandAsync(new WorkActor(new ApplicationAccessContext{AppCode="A",UserId="employee"}),current.Id,new(){Action="push",IdempotencyKey="unauthorized",ExpectedVersion=current.Version});throw new Exception("worker push allowed");}catch(UnauthorizedAccessException){Check(true,"employee cannot trigger management push");}
+ MailModel.Fail = true;
+ await service.CommandAsync(actor,current.Id,new(){Action="push",IdempotencyKey="manual-model-failure",ExpectedVersion=current.Version});
+ await jobs.TickAsync(default);
+ var failedEvent = await db.Queryable<WorkEvent>().Where(x=>x.TaskId==current.Id&&x.Action=="push").OrderByDescending(x=>x.CreatedAtUtc).FirstAsync();
+ Check(await db.Queryable<WorkDelivery>().AnyAsync(x=>x.OriginId==failedEvent.Id&&x.Channel=="Email"&&x.Status=="Failed"),"failed summary exits Pending with a recorded failure");
+ Check(await db.Queryable<WorkDelivery>().AnyAsync(x=>x.OriginId==failedEvent.Id&&x.Channel=="WeChat"&&x.Status=="Queued"),"failed summary does not block other channels");
+ MailModel.Fail = false;
  await db.Updateable<WorkNotificationRule>().SetColumns(x=>x.Enabled==true).Where(x=>x.AppCode=="A").ExecuteCommandAsync();
  await jobs.TickAsync(default);var count=await db.Queryable<WorkDigest>().CountAsync();await jobs.TickAsync(default);
  Check(count>=1&&count==await db.Queryable<WorkDigest>().CountAsync(),"daily summary works and is generated once");
@@ -76,3 +95,13 @@ static void Check(bool b,string m){if(!b)throw new Exception("FAIL: "+m);Console
 public class Probe:DispatchProxy {protected override object? Invoke(MethodInfo? method,object?[]? args)=>method?.Name=="GetChannelAccessAsync" ? Task.FromResult(new ApplicationAccessContext{UserId=(string)args![0]!,AppCode=(string)args[1]!}) : throw new NotSupportedException();}
 public sealed class FakeSecrets:IEmailSecretProtector {public string Protect(string v)=>v;public string Unprotect(string v)=>v;}
 public sealed class FakeTransport:IEmailTransport {public int Count;public Task TestAsync(EmailPushSettingEntity s,CancellationToken c)=>Task.CompletedTask; public Task<EmailTransportResult> SendAsync(EmailPushSettingEntity s,EmailPushTaskEntity t,EmailPushDeliveryEntity d,CancellationToken c){Count++;return Task.FromResult(new EmailTransportResult{Status="Sent"});}}
+
+public class MailModel : DispatchProxy
+{
+ public static bool Fail { get; set; }
+ protected override object? Invoke(MethodInfo? method, object?[]? args) => Task.FromResult(new AgentModelReply
+ {
+  Success = !Fail,
+  Content = Fail ? "" : "总体进展：任务待评估。下一步请确认计划。"
+ });
+}

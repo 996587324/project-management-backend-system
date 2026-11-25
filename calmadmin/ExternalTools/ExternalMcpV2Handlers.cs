@@ -36,8 +36,8 @@ internal static class ExternalMcpV2Handlers
                 InputSchema = definition.InputSchema,
                 Annotations = new ToolAnnotations
                 {
-                    ReadOnlyHint = !definition.RequiredScope.EndsWith(".write", StringComparison.OrdinalIgnoreCase),
-                    IdempotentHint = !definition.RequiredScope.EndsWith(".write", StringComparison.OrdinalIgnoreCase),
+                    ReadOnlyHint = definition.Name != "process.export-create" && !definition.RequiredScope.EndsWith(".write", StringComparison.OrdinalIgnoreCase),
+                    IdempotentHint = definition.Name != "process.export-create" && !definition.RequiredScope.EndsWith(".write", StringComparison.OrdinalIgnoreCase),
                     OpenWorldHint = definition.RequiredScope is "clawbot.write" or "email.write"
                 }
             })
@@ -79,9 +79,29 @@ internal static class ExternalMcpV2Handlers
     private static Task<ExternalToolCallerContext> GetCallerAsync(IServiceProvider services)
     {
         var httpContext = services.GetService<IHttpContextAccessor>()?.HttpContext;
-        return httpContext == null
-            ? throw new UnauthorizedAccessException("MCP HTTP 调用上下文不可用")
-            : Task.FromResult(ExternalToolCallerContextFactory.CreateDirect(httpContext));
+        if (httpContext == null) throw new UnauthorizedAccessException("MCP HTTP 调用上下文不可用");
+        if (httpContext.Request.Path.StartsWithSegments("/mcp/process-board"))
+            return CreateProcessCallerAsync(httpContext);
+        return Task.FromResult(ExternalToolCallerContextFactory.CreateDirect(httpContext));
+    }
+
+    private static async Task<ExternalToolCallerContext> CreateProcessCallerAsync(HttpContext context)
+    {
+        if (context.User.Identity?.IsAuthenticated != true || context.User.FindFirst("TokenPurpose")?.Value != "mcp")
+            throw new UnauthorizedAccessException("请使用本人当前系统的 MCP 专用凭证");
+        var caller = await ExternalToolCallerContextFactory.CreateAuthenticatedAsync(context);
+        var access = await context.RequestServices.GetRequiredService<ISystemApplicationService>().GetAccessAsync(context.User, true);
+        caller.Scopes = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var (scope, write) in new[] { ("process.read", false), ("process.write", true) })
+        {
+            var operation = Service.ProcessBoardAccess.ForOperation(access, write, scope);
+            if ((operation.McpScopes.Contains("*") || operation.McpScopes.Contains(scope)) &&
+                (write ? operation.HasPermission("ProcessBoardConfig") :
+                    operation.HasPermission("ProcessBoard") || operation.HasPermission("ProcessBoardConfig")))
+                caller.Scopes.Add(scope);
+        }
+        caller.IsProcessBoardAccess = true;
+        return caller;
     }
 
     private static JsonElement ToJsonElement(IDictionary<string, JsonElement>? arguments) =>

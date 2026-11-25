@@ -9,6 +9,7 @@ public sealed partial class WorkTaskService
     public async Task<WorkCommandResult> CommandAsync(WorkActor actor, string? id, WorkTaskCommand command)
     {
         Ready();
+        if (actor.Personal && command.Action == "push") throw new UnauthorizedAccessException("请在网页任务详情发起主动推送");
         command.Milestones ??= [];
         var capability = command.Action switch { "assess" => "assess", "report" or "comment" => "report", "submission.save" or "submit" => "submit", "save" or "dispatch" => "dispatch", _ => "manage" };
         Scope(actor, capability);
@@ -68,6 +69,13 @@ public sealed partial class WorkTaskService
                     }
                     task.DispatcherId = actor.UserId; task.Status = "PendingAssessment";
                     await Revision(db, actor, task);
+                    break;
+                case "push":
+                    State(task, "PendingAssessment", "InProgress", "PendingReview", "Completed");
+                    await Dispatcher(db, actor, task);
+                    var pushRule = await db.Queryable<WorkNotificationRule>().FirstAsync(x => x.AppCode == actor.AppCode);
+                    if (pushRule == null || !pushRule.Channels.Split(',', StringSplitOptions.TrimEntries).Any(x => x is "Email" or "WeChat"))
+                        throw new ArgumentException("请先在工作设置中配置邮件或微信推送通道");
                     break;
                 case "revise":
                     State(task, "PendingAssessment", "InProgress"); await Dispatcher(db, actor, task);
@@ -199,13 +207,16 @@ public sealed partial class WorkTaskService
                     break;
                 default: throw new ArgumentException("未开放的工作任务操作");
             }
-            if (!isNew && command.Action is not ("report" or "comment" or "submission.save")) task.Version++;
-            task.UpdatedAtUtc=DateTime.UtcNow;
-            if (isNew) await db.Insertable(task).ExecuteCommandAsync(); else await db.Updateable(task).ExecuteCommandAsync();
+            if (command.Action != "push")
+            {
+                if (!isNew && command.Action is not ("report" or "comment" or "submission.save")) task.Version++;
+                task.UpdatedAtUtc=DateTime.UtcNow;
+                if (isNew) await db.Insertable(task).ExecuteCommandAsync(); else await db.Updateable(task).ExecuteCommandAsync();
+            }
             await Audit(db, actor, task.Id, command.Action, command.Action == "submission.save" ? "成果草稿 " + recordId : Text(command.Text, 10000, "操作说明"));
             if (emits)
                 await db.Insertable(new WorkEvent { AppCode=actor.AppCode, TaskId=task.Id, Action=command.Action,
-                    PushRequested=command.Action == "dispatch" && command.PushOnDispatch, SnapshotJson=JsonSerializer.Serialize(task, Json) }).ExecuteCommandAsync();
+                    PushRequested=command.Action == "push" || command.Action == "dispatch" && command.PushOnDispatch, SnapshotJson=JsonSerializer.Serialize(task, Json) }).ExecuteCommandAsync();
             answer = new WorkCommandResult(task.Id, task.Version, recordId, receiptId);
             await db.Insertable(new WorkReceipt { Id=receiptId, AppCode=actor.AppCode, OwnerId=actor.UserId,
                 TaskId=task.Id, PayloadHash=payloadHash, ResultJson=JsonSerializer.Serialize(answer, Json) }).ExecuteCommandAsync();

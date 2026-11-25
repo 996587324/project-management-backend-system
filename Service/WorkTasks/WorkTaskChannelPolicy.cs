@@ -14,8 +14,7 @@ public static class WorkTaskChannelPolicy
     {
         var row=await db.Queryable<WorkDelivery>().FirstAsync(x => x.Id == id && x.Channel == channel)
             ?? throw new UnauthorizedAccessException("工作任务通知来源不存在");
-        if (!await db.Queryable<SysUserInfo>().AnyAsync(x => x.UserId == row.RecipientId && x.Enabled) ||
-            !await db.Queryable<SysUserApplicationEntity>().AnyAsync(x => x.AppCode == row.AppCode && x.UserId == row.RecipientId && x.Enabled))
+        if (!await RoleApplicationAccess.IsAdmittedAsync(db, row.RecipientId, row.AppCode))
             throw new UnauthorizedAccessException("通知接收账号或应用准入已停用");
         var rule=await db.Queryable<WorkNotificationRule>().FirstAsync(x => x.AppCode == row.AppCode);
         if (rule == null || !rule.Channels.Split(',',StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Contains(channel)) throw new UnauthorizedAccessException("工作任务通知通道已关闭");
@@ -26,8 +25,10 @@ public static class WorkTaskChannelPolicy
             var snapshot=JsonSerializer.Deserialize<WorkTask>(item.SnapshotJson,WorkTaskService.Json);
             var current=await db.Queryable<WorkTask>().FirstAsync(x => x.Id == item.TaskId && x.AppCode == row.AppCode);
             var participant = current != null && (current.AssigneeId == row.RecipientId || await db.Queryable<WorkTaskParticipant>().AnyAsync(x=>x.AppCode==row.AppCode && x.TaskId==current.Id && x.UserId==row.RecipientId && x.Enabled && x.CreatedAtUtc<=item.CreatedAtUtc));
-            if (item.Action != "dispatch" || !item.PushRequested || row.Perspective != "Employee" || snapshot == null || current == null || snapshot.AssigneeId != current.AssigneeId || !participant || current.Status == "Cancelled" || !await WorkTaskService.CanRead(db,actor,current))
+            if (item.Action is not ("dispatch" or "push") || !item.PushRequested || row.Perspective != "Employee" || snapshot == null || current == null || snapshot.AssigneeId != current.AssigneeId || !participant || current.Status == "Cancelled" || !await WorkTaskService.CanRead(db,actor,current))
                 throw new UnauthorizedAccessException("任务接收人或权限已变化，不能发送下派提醒");
+            if(channel=="Email" && db.DbMaintenance.IsAnyTable("work_mail_content",false)) {var mail=await db.Queryable<WorkMailContent>().InSingleAsync(id);if(mail!=null)await WorkTaskMailComposer.AuthorizeAsync(db,row,mail);}
+            if(item.Action == "push") return (row,"工作任务主动提醒\n请登录系统查看当前任务进展和待办事项。");
             return (row,"工作任务下派提醒\n你有一项新下派任务，请登录系统查看任务要求并进行评估。");
         }
         var digest=await db.Queryable<WorkDigest>().FirstAsync(x => x.Id == row.OriginId && x.RecipientId == row.RecipientId && x.AppCode == row.AppCode)
@@ -38,6 +39,11 @@ public static class WorkTaskChannelPolicy
         {
             var current=await db.Queryable<WorkTask>().FirstAsync(x => x.Id == snapshot.Id && x.AppCode == row.AppCode);
             if (current == null || !await WorkTaskService.CanRead(db, actor, current) || (row.Perspective == "Employee" && current.AssigneeId != row.RecipientId && !await db.Queryable<WorkTaskParticipant>().AnyAsync(x=>x.AppCode==row.AppCode && x.TaskId==current.Id && x.UserId==row.RecipientId && x.Enabled))) throw new UnauthorizedAccessException("收件人任务范围已变化，旧摘要投递已停止");
+        }
+        if(channel=="Email" && db.DbMaintenance.IsAnyTable("work_mail_content",false))
+        {
+            var mail=await db.Queryable<WorkMailContent>().InSingleAsync(id);
+            if(mail!=null)await WorkTaskMailComposer.AuthorizeAsync(db,row,mail);
         }
         // 外部通道只发送状态数量，任务标题、成果和详细材料留在受控站内摘要。
         var perspective=row.Perspective == "Leader" ? "团队工作日终状态" : "个人工作日终状态";

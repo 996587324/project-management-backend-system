@@ -13,6 +13,7 @@ public sealed class SourceCatalogService(SqlSugarScope scope, ISharedModelDictio
 
     public async Task<SourceCatalogPage<SourceCatalogModel>> ModelsAsync(ApplicationAccessContext access, SourceCatalogQuery input)
     {
+        access = ProcessAccess(access, input);
         Validate(access, input);
         using var db = scope.GetConnection("calmadmin").CopyNew();
         var names = await ModelNamesAsync();
@@ -30,6 +31,7 @@ public sealed class SourceCatalogService(SqlSugarScope scope, ISharedModelDictio
 
     public async Task<SourceCatalogPage<SourceCatalogDevice>> DevicesAsync(ApplicationAccessContext access, SourceCatalogQuery input)
     {
+        access = ProcessAccess(access, input);
         Validate(access, input);
         using var db = scope.GetConnection("calmadmin").CopyNew();
         var names = await ModelNamesAsync();
@@ -45,6 +47,7 @@ public sealed class SourceCatalogService(SqlSugarScope scope, ISharedModelDictio
 
     public async Task<SourceCatalogDevice?> ResolveAsync(ApplicationAccessContext access, SourceCatalogQuery input)
     {
+        access = ProcessAccess(access, input);
         Validate(access, input);
         if (string.IsNullOrWhiteSpace(input.DeviceKey) && !(input.Kind == "Edge" && input.GatewayId > 0))
             throw new ArgumentException("回显需要完整设备标识");
@@ -71,6 +74,13 @@ public sealed class SourceCatalogService(SqlSugarScope scope, ISharedModelDictio
         (await dictionary.GetModelsAsync()).Where(x => x.Enabled)
         .GroupBy(x => x.ModelMark, StringComparer.OrdinalIgnoreCase)
         .ToDictionary(x => x.Key, x => x.First().DisplayName, StringComparer.OrdinalIgnoreCase);
+
+    private static ApplicationAccessContext ProcessAccess(ApplicationAccessContext access, SourceCatalogQuery input)
+    {
+        if (input.Purpose != "process") return access;
+        access = ProcessBoardAccess.ForOperation(access);
+        return input.ProcessLineId.HasValue ? ProcessBoardAccess.ForLine(access, input.ProcessLineId.Value) : access;
+    }
 
     private static string Name(Dictionary<string, string> names, string model) =>
         model == Unclassified ? "未分类模型" : names.GetValueOrDefault(model, model);

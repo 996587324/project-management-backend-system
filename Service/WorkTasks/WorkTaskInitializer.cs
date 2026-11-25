@@ -23,11 +23,12 @@ public sealed class WorkTaskInitializer(SqlSugarScope scope) : IWorkTaskInitiali
             {
                 await WorkTaskService.LockAsync(db, "work-task-schema-v1");
                 await db.Ado.ExecuteCommandAsync("IF OBJECT_ID('work_task_outbox','U') IS NOT NULL AND COL_LENGTH('work_task_outbox','PushRequested') IS NULL ALTER TABLE [work_task_outbox] ADD [PushRequested] bit NOT NULL CONSTRAINT [DF_work_task_outbox_PushRequested] DEFAULT (0) WITH VALUES;");
+                await db.Ado.ExecuteCommandAsync("IF OBJECT_ID('work_notification_rule','U') IS NOT NULL AND COL_LENGTH('work_notification_rule','EmailAgentCode') IS NULL ALTER TABLE work_notification_rule ADD EmailAgentCode nvarchar(64) NOT NULL CONSTRAINT DF_work_rule_EmailAgent DEFAULT N'' WITH VALUES;");
                 db.CodeFirst.InitTables(typeof(WorkGroup), typeof(WorkMember), typeof(WorkGrant), typeof(WorkTask),
                     typeof(WorkTaskParticipant), typeof(WorkRevision), typeof(WorkPlan), typeof(WorkMilestone), typeof(WorkReport),
                     typeof(WorkSubmission), typeof(WorkReview), typeof(WorkAttachment), typeof(WorkAttachmentLink),
                     typeof(WorkAudit), typeof(WorkPersonalKey), typeof(WorkReceipt), typeof(WorkEvent),
-                    typeof(WorkDigest), typeof(WorkDelivery), typeof(WorkNotificationRule));
+                    typeof(WorkDigest), typeof(WorkDelivery), typeof(WorkNotificationRule), typeof(WorkMailContent));
                 foreach (var index in new[]
                 {
                     (Table: "work_task", Name: "IX_work_task_assignee", Columns: "[AppCode],[AssigneeId],[Status],[CommittedDueAtUtc]", Unique: false),

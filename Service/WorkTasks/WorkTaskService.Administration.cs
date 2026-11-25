@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Model.Agent;
 using Model.WorkTasks;
 using Model.User;
 using SqlSugar;
@@ -20,7 +21,7 @@ public sealed partial class WorkTaskService
         var members = await db.Queryable<WorkMember>().Where(x => x.AppCode == actor.AppCode && ids.Contains(x.GroupId)).ToListAsync();
         var memberIds=members.Select(x => x.UserId).ToArray();
         var all = actor.Access.PlatformAdministrator || own.Any(x => x.Role == "work-admin" && x.Scope == "All");
-        var appUsers=await db.Queryable<Model.SystemApplications.SysUserApplicationEntity>().Where(x=>x.AppCode==actor.AppCode&&x.Enabled).Select(x=>x.UserId).ToListAsync();
+        var appUsers = await RoleApplicationAccess.AdmittedUsersAsync(db, actor.AppCode);
         var users = await db.Queryable<SysUserInfo>().Where(x => x.Enabled&&appUsers.Contains(x.UserId)).WhereIF(!all, x => memberIds.Contains(x.UserId))
             .Select(x => new { x.UserId, Name=x.NickName ?? x.UserName }).ToListAsync();
         var grants = await db.Queryable<WorkGrant>().Where(x => x.AppCode == actor.AppCode).ToListAsync();
@@ -152,6 +153,7 @@ public sealed partial class WorkTaskService
         Ready(); using var db = scope.GetConnection("calmadmin").CopyNew();
         await Admin(db, actor);
         _ = TimeZoneInfo.FindSystemTimeZoneById(Text(rule.TimeZone, 64, "时区", true));
+        rule.EmailAgentCode = AgentCodes.WorkTaskMail;
         rule.IncludedDates=Text(rule.IncludedDates,4000,"额外工作日期");
         rule.ExcludedDates=Text(rule.ExcludedDates,4000,"不生成日期");
         foreach(var calendar in new[]{rule.IncludedDates,rule.ExcludedDates})

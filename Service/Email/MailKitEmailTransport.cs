@@ -39,7 +39,7 @@ public sealed class MailKitEmailTransport(IEmailSecretProtector secrets) : IEmai
             if (delivery.RecipientKind == "Cc") message.Cc.Add(MailboxAddress.Parse(delivery.Address));
             else message.To.Add(MailboxAddress.Parse(delivery.Address));
             message.Subject = task.Subject;
-            message.Body = new TextPart("plain") { Text = task.Body };
+            message.Body = WorkTaskMailAttachments.CreateBody(task);
             message.MessageId = $"email-push-{task.Id}-{delivery.Id}@{setting.FromAddress.Split('@').Last()}";
             await ConnectAsync(client, setting, timeout.Token);
             sending = true;

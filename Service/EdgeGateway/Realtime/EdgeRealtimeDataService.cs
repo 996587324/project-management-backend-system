@@ -50,6 +50,12 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
         EdgeRealtimeDataReceiveDto dto,
         CancellationToken cancellationToken)
     {
+        var id=Guid.NewGuid().ToString("N");var utc=DateTime.UtcNow;
+        try { return await ReceiveCoreAsync(dto,cancellationToken,id,utc); }
+        catch { try { using var db=_dbScope.GetConnection("calmadmin").CopyNew();await EdgeRealtimeReceiveHistory.StatusAsync(db,utc,id,"Failed"); } catch { } throw; }
+    }
+    private async Task<EdgeRealtimeReceiveResultDto> ReceiveCoreAsync(EdgeRealtimeDataReceiveDto dto,CancellationToken cancellationToken,string historyId,DateTime historyUtc)
+    {
         using var operation = DatabaseOperationScope.Begin(_dbScope);
         await _featureService.EnsureEnabledAsync();
         var normalized = NormalizeAndValidate(dto);
@@ -73,6 +79,9 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
         var snapshot = _mapper.Map<EdgeRealtimeDeviceSnapshotEntity>(writeModel);
         if (Encoding.UTF8.GetByteCount(snapshot.DataListJson) > MaxPayloadBytes)
             throw new InvalidOperationException("data JSON 不能超过 1 MB");
+        var known = await Db.Queryable<EdgeRealtimeDeviceSnapshotEntity>().FirstAsync(x=>x.TenantMark==normalized.TenantMark&&x.DeviceCode==normalized.DeviceCode);
+        var payload=JsonConvert.SerializeObject(dto);
+        await EdgeRealtimeReceiveHistory.AppendAsync(Db,new EdgeRealtimeReceiveRecord{Id=historyId,TenantMark=normalized.TenantMark!,DeviceMark=normalized.DeviceCode,ModelMark=normalized.ModelMark??known?.ModelMark??"",MessageId=normalized.MessageId,SourceTimestamp=normalized.SourceTimestamp,ReceivedAtUtc=historyUtc,PayloadJson=payload,PayloadBytes=Encoding.UTF8.GetByteCount(payload)});
         // 生产过站与最新快照是两种语义；先完成报文校验，再可靠保存旧时间补传。
         if (_hourlyIngress != null)
         {
@@ -97,6 +106,7 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
                 : dataTime < existing.DataTime);
             if (older)
             {
+                await EdgeRealtimeReceiveHistory.StatusAsync(Db,historyUtc,historyId,"OlderIgnored");
                 return new EdgeRealtimeReceiveResultDto
                 {
                     SnapshotId = existing!.Id,
@@ -169,6 +179,7 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
             _logger.LogError(ex, "记录设备卡片字段变更失败。Tenant: {TenantMark}, Device: {DeviceMark}",
                 telemetrySample.TenantMark, telemetrySample.DeviceMark);
         }
+        await EdgeRealtimeReceiveHistory.StatusAsync(Db,historyUtc,historyId,"SnapshotApplied");
         return result;
     }
 

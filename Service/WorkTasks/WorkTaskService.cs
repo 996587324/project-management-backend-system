@@ -68,6 +68,7 @@ public sealed partial class WorkTaskService(SqlSugarScope scope, IWorkTaskInitia
             if (current == grant.TargetId) return true;
         return false;
     }
+    internal static Task<bool> HasTeamMailAccess(ISqlSugarClient db,WorkActor actor,WorkTask task)=>Has(db,actor,["dispatcher","supervisor"],task.GroupId,task.AssigneeId);
     private static async Task<bool> Has(ISqlSugarClient db, WorkActor actor, string[] roles, string group, string user)
     {
         foreach (var grant in (await Grants(db, actor)).Where(x => roles.Contains(x.Role)))
@@ -124,8 +125,7 @@ public sealed partial class WorkTaskService(SqlSugarScope scope, IWorkTaskInitia
         await db.Insertable(new WorkAudit { AppCode=actor.AppCode, TaskId=taskId, ActorId=actor.UserId, Action=action, Source=actor.Source, Summary=summary }).ExecuteCommandAsync();
     private static async Task ValidatePerson(ISqlSugarClient db, string app, string id)
     {
-        if (!await db.Queryable<SysUserInfo>().AnyAsync(x => x.UserId == id && x.Enabled) ||
-            !await db.Queryable<SysUserApplicationEntity>().AnyAsync(x => x.AppCode == app && x.UserId == id && x.Enabled))
+        if (!await RoleApplicationAccess.IsAdmittedAsync(db, id, app))
             throw new ArgumentException("人员不存在、已停用或没有当前应用准入");
     }
     private static async Task ValidateAssignment(ISqlSugarClient db, WorkActor actor, WorkTask task)
@@ -153,7 +153,7 @@ public sealed partial class WorkTaskService(SqlSugarScope scope, IWorkTaskInitia
         var groups = await db.Queryable<WorkGroup>().Where(x => x.AppCode == actor.AppCode && x.Enabled).ToListAsync();
         var members = await db.Queryable<WorkMember>().Where(x => x.AppCode == actor.AppCode && x.Enabled).ToListAsync();
         var users = await db.Queryable<SysUserInfo>().Where(x => x.Enabled).Select(x => new { x.UserId, Name=x.NickName ?? x.UserName }).ToListAsync();
-        var appUsers=await db.Queryable<SysUserApplicationEntity>().Where(x=>x.AppCode==actor.AppCode&&x.Enabled).Select(x=>x.UserId).ToListAsync();
+        var appUsers = await RoleApplicationAccess.AdmittedUsersAsync(db, actor.AppCode);
         var targets = new List<object>();
         var visibleGroups = new HashSet<string>();
         if (!actor.Personal)

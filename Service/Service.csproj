@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
@@ -29,4 +29,6 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <ItemGroup><EmbeddedResource Include="Email/Assets/work-task-mcp-guide-v1.pdf" LogicalName="WorkTaskMcpGuide.v1.pdf" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Email/Assets/work-task-mcp-guide-v2.pdf" LogicalName="WorkTaskMcpGuide.v2.pdf" /></ItemGroup>
 </Project>

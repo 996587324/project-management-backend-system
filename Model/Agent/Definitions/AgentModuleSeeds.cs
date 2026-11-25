@@ -51,4 +51,5 @@ public static class AgentCodes
     public const string ProcessBoard = "process-board";
     public const string WeChatPush = "wechat-push";
     public const string EmailPush = "email-push";
+    public const string WorkTaskMail = "work-task-mail";
 }

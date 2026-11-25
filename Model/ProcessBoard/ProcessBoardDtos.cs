@@ -2,6 +2,9 @@ namespace Model.ProcessBoard;
 
 public sealed class ProcessBoardDefinition
 {
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CanConfigure { get; set; }
     public long Id { get; set; }
     public string Kind { get; set; } = "Region";
     public long ParentId { get; set; }

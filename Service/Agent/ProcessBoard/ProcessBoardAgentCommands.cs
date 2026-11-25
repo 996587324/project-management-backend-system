@@ -25,6 +25,8 @@ public sealed partial class ProcessBoardAgentExecutor
         }
 
         var current = await GetDefinitionAsync(access, Id(args));
+        if (current.Kind is "Line" or "Card")
+            access = ProcessBoardAccess.ForLine(access, current.Kind == "Line" ? current.Id : current.ParentId);
         var version = Int(args, "version", 0);
         if (current.Version != version) throw new InvalidOperationException("配置版本已变化，请重新读取并确认，不自动覆盖");
         var patch = args.GetProperty("patch");

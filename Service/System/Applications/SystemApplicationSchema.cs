@@ -12,10 +12,25 @@ public static class SystemApplicationSchema
     /// <summary>一次性迁移已有用户到 A；后续新增账号必须由管理员显式授权。</summary>
     public static async Task InitializeAsync(ISqlSugarClient db)
     {
+        await db.Ado.ExecuteCommandAsync("""
+            IF OBJECT_ID('SysRoleApplication','U') IS NOT NULL
+            BEGIN
+              IF COL_LENGTH('SysRoleApplication','ScopeJson') IS NULL
+                ALTER TABLE SysRoleApplication ADD ScopeJson nvarchar(max) NULL;
+              IF COL_LENGTH('SysRoleApplication','ResourceGroupId') IS NULL
+                ALTER TABLE SysRoleApplication ADD ResourceGroupId nvarchar(64) NULL;
+            END
+            """);
         db.CodeFirst.InitTables(typeof(SysApplicationEntity), typeof(SysUserApplicationEntity),
             typeof(SysApplicationMenuEntity), typeof(SysPlatformAdministratorEntity),
             typeof(SysPortalSessionEntity), typeof(SysApplicationLoginTicketEntity),
-            typeof(SysApplicationMigrationEntity));
+            typeof(SysApplicationMigrationEntity), typeof(SysApplicationGrantTemplateEntity),
+            typeof(SysRoleApplicationEntity), typeof(SysUserRoleApplicationCutoverEntity),
+            typeof(SysApplicationResourceGroupEntity), typeof(SysApplicationAuthorizationRevisionEntity));
+        foreach (var template in await db.Queryable<SysApplicationGrantTemplateEntity>().ToListAsync())
+            await AuthorizationRevisions.CaptureAsync(db, template, "__migration__");
+        foreach (var group in await db.Queryable<SysApplicationResourceGroupEntity>().ToListAsync())
+            await AuthorizationRevisions.CaptureAsync(db, group, "__migration__");
 
         foreach (var application in new[]
                  {
@@ -43,6 +58,7 @@ public static class SystemApplicationSchema
         if (await db.Queryable<SysApplicationMigrationEntity>().AnyAsync(x => x.Version == version))
         {
             await InitializeFullBackendAsync(db);
+            await MergeAdministrationMenuAsync(db);
             return;
         }
         var transaction = await db.Ado.UseTranAsync(async () =>
@@ -77,6 +93,29 @@ public static class SystemApplicationSchema
         });
         if (!transaction.IsSuccess) throw transaction.ErrorException ?? new InvalidOperationException("多系统迁移失败");
         await InitializeFullBackendAsync(db);
+        await MergeAdministrationMenuAsync(db);
+    }
+
+    public static async Task MergeAdministrationMenuAsync(ISqlSugarClient db)
+    {
+        const string version = "unified-administration-v1";
+        if (await db.Queryable<SysApplicationMigrationEntity>().AnyAsync(x => x.Version == version)) return;
+        var tx = await db.Ado.UseTranAsync(async () =>
+        {
+            var target = await db.Queryable<sys_menu>().FirstAsync(x => x.MenuName == "ApplicationAdministration");
+            var root = await db.Queryable<sys_menu>().FirstAsync(x => x.ParentId == "0" && (x.MenuName == "System" || x.Path == "/system"));
+            if (target == null || root == null) return; // Retry later if a site's menus have not been installed yet.
+            if (!await db.Queryable<SysApplicationMenuEntity>().AnyAsync(x => x.AppCode == "A" && x.MenuId == root.MenuId))
+                await db.Insertable(new SysApplicationMenuEntity { AppCode = "A", MenuId = root.MenuId }).ExecuteCommandAsync();
+            await db.Updateable<sys_menu>().SetColumns(x => x.ParentId == root.MenuId).Where(x => x.MenuId == target.MenuId).ExecuteCommandAsync();
+            // B menu instances remain independent. Preserve names, routes, enabled state and grants.
+            var bTarget = await db.Queryable<SysApplicationMenuEntryEntity>().FirstAsync(x => x.AppCode == "B" && x.PermissionKey == "ApplicationAdministration");
+            var bRoot = await db.Queryable<SysApplicationMenuEntryEntity>().FirstAsync(x => x.AppCode == "B" && (x.PermissionKey == "System" || x.SourceMenuId == root.MenuId));
+            if (bTarget != null && bRoot != null)
+                await db.Updateable<SysApplicationMenuEntryEntity>().SetColumns(x => x.ParentId == bRoot.Id).Where(x => x.Id == bTarget.Id).ExecuteCommandAsync();
+            await db.Insertable(new SysApplicationMigrationEntity { Version = version, CompletedAtUtc = DateTime.UtcNow }).ExecuteCommandAsync();
+        });
+        if (!tx.IsSuccess) throw tx.ErrorException!;
     }
 
     private static async Task InitializeFullBackendAsync(ISqlSugarClient db)

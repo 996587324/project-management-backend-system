@@ -20,7 +20,7 @@ using Service;
 using SqlSugar;
 
 var database = "CodexSourceCatalog_" + Guid.NewGuid().ToString("N");
-var connection = @"Server=(localdb)\CodexSourceCatalog20261022;Integrated Security=true;Encrypt=false";
+var connection = @"Server=(localdb)\MSSQLLocalDB;Integrated Security=true;Encrypt=false";
 await using var master = new SqlConnection(connection + ";Database=master");
 await master.OpenAsync();
 await new SqlCommand($"CREATE DATABASE [{database}] COLLATE Chinese_PRC_CI_AS", master).ExecuteNonQueryAsync();

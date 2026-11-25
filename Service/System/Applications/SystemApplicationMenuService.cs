@@ -103,7 +103,10 @@ public sealed class SystemApplicationMenuService(SqlSugarScope scope, IMapper ma
             if (source == null && !string.IsNullOrWhiteSpace(dto.Component)) throw new ArgumentException("组件不在可复用业务组件目录中");
             var parentId = parent?.Id ?? 0;
             if (parentId == 0 && !path.StartsWith('/')) throw new ArgumentException("一级路由须以 / 开头");
-            if (parentId != 0 && path.StartsWith('/')) throw new ArgumentException("子菜单路由请填写相对路径");
+            // The unified administration migration retains its old absolute URL beneath System.
+            var retainedAdministrationUrl = existing != null && existing.PermissionKey == "ApplicationAdministration"
+                && existing.ParentId == parentId && Read(existing).Path == path;
+            if (parentId != 0 && path.StartsWith('/') && !retainedAdministrationUrl) throw new ArgumentException("子菜单路由请填写相对路径");
             if (parentId == 0 && (path is "/portal" or "/403" or "/500" or "/outside" || path.StartsWith("/auth") || path.StartsWith("/public")))
                 throw new ArgumentException("路由地址与系统保留入口冲突");
             if (rows.Any(x => x.Id != dto.Id && x.ParentId == parentId && Read(x).Path == path))

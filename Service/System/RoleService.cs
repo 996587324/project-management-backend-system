@@ -53,6 +53,14 @@ public class RoleService : IRoleService
             .Where(r => r.roleId == role.roleId)
             .FirstAsync();
         if (existRole == null) throw new Exception("角色不存在");
+        if (!string.Equals(existRole.roleCode, role.roleCode, StringComparison.Ordinal))
+        {
+            var db = _db.GetConnection("calmadmin");
+            if (await db.Queryable<Model.SystemApplications.SysRoleApplicationEntity>().AnyAsync(x => x.RoleCode == existRole.roleCode))
+                throw new ArgumentException("已配置系统授权的角色不能更改编码，请先解除模板绑定");
+            if (await db.Queryable<SysRole>().AnyAsync(x => x.roleId != role.roleId && x.roleCode == role.roleCode))
+                throw new ArgumentException("角色编码已存在");
+        }
 
         existRole.roleName = role.roleName;
         existRole.roleCode = role.roleCode;
@@ -70,6 +78,9 @@ public class RoleService : IRoleService
         var role = await _db.GetConnection("calmadmin").Queryable<SysRole>()
             .FirstAsync(x => x.roleId == roleId);
         if (role == null) return false;
+        if (await _db.GetConnection("calmadmin").Queryable<Model.SystemApplications.SysRoleApplicationEntity>()
+                .AnyAsync(x => x.RoleCode == role.roleCode))
+            throw new ArgumentException("请先解除该角色的 A/B 授权模板绑定");
         if (new[] { "R_ADMIN", "R_ENGINEER", "R_USER" }.Contains(role.roleCode))
         {
             throw new Exception("默认角色不允许删除");

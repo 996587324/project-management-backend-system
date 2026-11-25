@@ -15,7 +15,7 @@ namespace Service
 
         public async Task<SysUserInfo?> GetUserInfoByUser(string? userKey = null)
         {
-            var query = _db.GetConnection("calmadmin").Queryable<SysUserInfo>();
+            var query = DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysUserInfo>();
 
             if (!string.IsNullOrWhiteSpace(userKey))
             {
@@ -29,7 +29,7 @@ namespace Service
         public async Task<AccountPageData> GetUserPageAsync(AccountQueryDto query)
         {
             RefAsync<int> total = 0;
-            var dbQuery = _db.GetConnection("calmadmin").Queryable<SysUserInfo>();
+            var dbQuery = DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysUserInfo>();
 
             if (!string.IsNullOrWhiteSpace(query.userName))
             {
@@ -60,9 +60,20 @@ namespace Service
                 .ToPageListAsync(query.current, query.size, total);
             var roles = await GetRoleNameMapAsync();
 
+            var records = users.Select(x => ToAccountItem(x, roles)).ToList();
+            if (users.Count > 0)
+            {
+                var db = DatabaseOperationScope.GetConnection(_db, "calmadmin");
+                foreach (var appCode in new[] { "A", "B" })
+                {
+                    var admitted = (await RoleApplicationAccess.AdmittedUsersAsync(db, appCode, users)).ToHashSet();
+                    foreach (var item in records)
+                        item.applications.Add(new AccountApplicationStatus { appCode = appCode, enabled = admitted.Contains(item.userId) });
+                }
+            }
             return new AccountPageData
             {
-                records = users.Select(x => ToAccountItem(x, roles)).ToList(),
+                records = records,
                 current = query.current,
                 size = query.size,
                 total = total
@@ -71,7 +82,7 @@ namespace Service
 
         public async Task<AccountPageItem?> GetUserPermissionAsync(string id)
         {
-            var user = await _db.GetConnection("calmadmin").Queryable<SysUserInfo>()
+            var user = await DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysUserInfo>()
                 .FirstAsync(x => x.UserId == id);
             if (user == null) return null;
 
@@ -85,7 +96,7 @@ namespace Service
                 ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString()
                 : input.userId!;
 
-            var exists = await _db.GetConnection("calmadmin").Queryable<SysUserInfo>()
+            var exists = await DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysUserInfo>()
                 .AnyAsync(x => x.UserName == input.userName || x.UserId == userId);
             if (exists) throw new Exception("登录账号已存在");
 
@@ -104,7 +115,7 @@ namespace Service
                 UpdateTime = DateTime.Now
             };
 
-            return await _db.GetConnection("calmadmin").Insertable(entity).ExecuteCommandAsync() > 0;
+            return await DatabaseOperationScope.GetConnection(_db, "calmadmin").Insertable(entity).ExecuteCommandAsync() > 0;
         }
 
         public async Task<bool> UpdateUserAsync(AccountSaveDto input)
@@ -112,7 +123,7 @@ namespace Service
             var id = input.userId ?? input.id;
             if (string.IsNullOrWhiteSpace(id)) throw new Exception("用户ID不能为空");
 
-            var entity = await _db.GetConnection("calmadmin").Queryable<SysUserInfo>()
+            var entity = await DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysUserInfo>()
                 .FirstAsync(x => x.UserId == id);
             if (entity == null) throw new Exception("用户不存在");
 
@@ -125,13 +136,13 @@ namespace Service
             entity.Enabled = input.enabled;
             entity.UpdateTime = DateTime.Now;
 
-            return await _db.GetConnection("calmadmin").Updateable(entity)
+            return await DatabaseOperationScope.GetConnection(_db, "calmadmin").Updateable(entity)
                 .IgnoreColumns(x => x.AvatarFileKey).ExecuteCommandAsync() > 0;
         }
 
         public async Task<bool> DeleteUserAsync(string id)
         {
-            return await _db.GetConnection("calmadmin").Deleteable<SysUserInfo>()
+            return await DatabaseOperationScope.GetConnection(_db, "calmadmin").Deleteable<SysUserInfo>()
                 .Where(x => x.UserId == id)
                 .ExecuteCommandAsync() > 0;
         }
@@ -141,20 +152,20 @@ namespace Service
             var id = input.userId ?? input.id;
             if (string.IsNullOrWhiteSpace(id)) throw new Exception("用户ID不能为空");
 
-            var entity = await _db.GetConnection("calmadmin").Queryable<SysUserInfo>()
+            var entity = await DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysUserInfo>()
                 .FirstAsync(x => x.UserId == id);
             if (entity == null) throw new Exception("用户不存在");
 
             entity.PermissionKeys = string.Join(",", input.permissionKeys ?? new List<string>());
             entity.Roles = string.Join(",", NormalizeRoles(input.roleCodes ?? input.roles));
             entity.UpdateTime = DateTime.Now;
-            return await _db.GetConnection("calmadmin").Updateable(entity)
+            return await DatabaseOperationScope.GetConnection(_db, "calmadmin").Updateable(entity)
                 .IgnoreColumns(x => x.AvatarFileKey).ExecuteCommandAsync() > 0;
         }
 
         private async Task<Dictionary<string, string>> GetRoleNameMapAsync()
         {
-            var roles = await _db.GetConnection("calmadmin").Queryable<SysRole>().ToListAsync();
+            var roles = await DatabaseOperationScope.GetConnection(_db, "calmadmin").Queryable<SysRole>().ToListAsync();
             return roles.ToDictionary(x => x.roleCode, x => x.roleName);
         }
 

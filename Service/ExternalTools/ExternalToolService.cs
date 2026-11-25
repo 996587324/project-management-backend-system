@@ -34,6 +34,8 @@ public sealed partial class ExternalToolService : IExternalToolService
     private readonly IEmailPushService? _emailPushService;
     private readonly IWeChatPushQueueService? _weChatPushQueue;
     private readonly IHourlyProductionService? _hourlyProduction;
+    private readonly IProcessBoardService? _processBoard;
+    private readonly ISystemApplicationService? _applications;
     private readonly IConfiguration _configuration;
     private readonly SemaphoreSlim _initializeLock = new(1, 1);
     private bool _initialized;
@@ -43,6 +45,12 @@ public sealed partial class ExternalToolService : IExternalToolService
     private static readonly IReadOnlyDictionary<string, ExternalToolDefinition> Definitions =
         new Dictionary<string, ExternalToolDefinition>(StringComparer.OrdinalIgnoreCase)
         {
+            ["process.definitions"] = Definition("process.definitions", "工艺看板配置列表", "按当前账号的操作和线体授权列出配置。", "process.read", EmptySchema),
+            ["process.runtime"] = Definition("process.runtime", "工艺线体实时数据", "读取获准线体的当前数据。", "process.read", ProcessLineSchema),
+            ["process.history"] = Definition("process.history", "工艺字段历史", "按当前线体及数据源权限分页读取字段历史。", "process.read", ProcessHistorySchema),
+            ["process.save"] = Definition("process.save", "保存工艺配置", "先读取配置及版本，预览修改并获得用户确认，再保存 definition。", "process.write", ProcessSaveSchema, true),
+            ["process.export-create"] = Definition("process.export-create", "创建工艺历史导出", "为已授权字段创建导出，需用户确认。", "process.read", ProcessExportSchema, true),
+            ["process.export-status"] = Definition("process.export-status", "工艺导出状态", "读取本人在当前系统的导出状态，重新检查资源权限。", "process.read", ProcessIdSchema),
             ["hourly.boards"] = Definition("hourly.boards", "已发布小时产量看板", "列出已公开发布的小时产量看板名称与班次，不返回配置或数据源。", "dashboard.read", EmptySchema),
             ["hourly.runtime"] = Definition("hourly.runtime", "小时产量与双线对比", "读取已发布看板当前班次两条线的工序小时产出、返工、目标、达成与单线汇总。", "dashboard.read", HourlyRuntimeSchema),
             ["hourly.reports"] = Definition("hourly.reports", "小时统计报表", "分页读取已发布看板冻结的小时报表；读取不代表推送完成，可再调用微信或邮件推送工具。", "dashboard.read", HourlyReportSchema),
@@ -142,7 +150,9 @@ public sealed partial class ExternalToolService : IExternalToolService
         IConfiguration configuration,
         IEmailPushService? emailPushService = null,
         IWeChatPushQueueService? weChatPushQueue = null,
-        IHourlyProductionService? hourlyProduction = null)
+        IHourlyProductionService? hourlyProduction = null,
+        IProcessBoardService? processBoard = null,
+        ISystemApplicationService? applications = null)
     {
         _dbScope = dbScope;
         _dashboardService = dashboardService;
@@ -154,6 +164,8 @@ public sealed partial class ExternalToolService : IExternalToolService
         _emailPushService = emailPushService;
         _weChatPushQueue = weChatPushQueue;
         _hourlyProduction = hourlyProduction;
+        _processBoard = processBoard;
+        _applications = applications;
     }
 
     public async Task<ExternalToolClientSecretResultDto> SaveClientAsync(ExternalToolClientSaveDto dto)
@@ -274,6 +286,9 @@ public sealed partial class ExternalToolService : IExternalToolService
 
     public IReadOnlyList<ExternalToolDefinitionDto> GetDefinitions(ExternalToolCallerContext caller) =>
         Definitions.Values
+            .Where(definition => caller.IsProcessBoardAccess
+                ? definition.Name.StartsWith("process.", StringComparison.Ordinal)
+                : !definition.Name.StartsWith("process.", StringComparison.Ordinal))
             .Where(definition => caller.IsDirectAccess || caller.Scopes.Contains(definition.RequiredScope))
             .Where(definition => caller.IsDirectAccess || caller.AllResources ||
                 !definition.Name.StartsWith("user.") && !definition.Name.StartsWith("clawbot.") && !definition.Name.StartsWith("email."))
@@ -309,11 +324,13 @@ public sealed partial class ExternalToolService : IExternalToolService
         {
             if (!Definitions.TryGetValue(toolName ?? string.Empty, out var definition))
                 throw new InvalidOperationException("未找到允许公开的工具");
+            if (caller.IsProcessBoardAccess != definition.Name.StartsWith("process.", StringComparison.Ordinal))
+                throw new UnauthorizedAccessException("该工具不属于当前 MCP 入口");
             if (!caller.IsDirectAccess && !caller.Scopes.Contains(definition.RequiredScope))
                 throw new UnauthorizedAccessException("客户端未获此工具调用权限");
             if (definition.IsWrite)
                 EnsureWriteConfirmed(arguments);
-            if (definition.Name.StartsWith("clawbot.") || definition.Name.StartsWith("email."))
+            if (definition.Name.StartsWith("clawbot.") || definition.Name.StartsWith("email.") || definition.Name.StartsWith("process."))
             {
                 var errors = AgentJsonSchemaValidator.Validate(definition.InputSchema.GetRawText(), arguments.GetRawText());
                 if (errors.Count > 0) throw new ArgumentException(string.Join("；", errors.Take(8)));
@@ -352,6 +369,13 @@ public sealed partial class ExternalToolService : IExternalToolService
         cancellationToken.ThrowIfCancellationRequested();
         switch (toolName)
         {
+            case "process.definitions":
+            case "process.runtime":
+            case "process.history":
+            case "process.save":
+            case "process.export-create":
+            case "process.export-status":
+                return await ExecuteProcessAsync(toolName, arguments, caller);
             case "hourly.boards":
             case "hourly.runtime":
             case "hourly.reports":

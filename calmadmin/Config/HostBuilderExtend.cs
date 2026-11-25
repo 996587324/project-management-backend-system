@@ -196,6 +196,7 @@ namespace 上传MES.Config
             // 在 Worker 和自动转发循环启动前，只初始化一次 EdgeGateway 中心数据库结构。
             builder.Services.AddHostedService<EdgeGatewayDatabaseInitializationHostedService>();
             builder.Services.AddHostedService<EdgeRealtimeFieldBackfillHostedService>();
+            builder.Services.AddHostedService<calmadmin.HostedServices.EdgeRealtimeHistoryCleanupHostedService>();
             builder.Services.AddHostedService<EdgeDeviceCardPushHostedService>();
             builder.Services.AddHostedService<EdgeGatewayHostedService>();
             // 中心端自动扫描 SQL Server 队列并转发到 B 系统，运行开关和间隔来自数据库。

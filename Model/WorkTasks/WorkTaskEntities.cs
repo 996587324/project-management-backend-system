@@ -218,6 +218,7 @@ public sealed class WorkDelivery : WorkRow
 [SugarTable("work_notification_rule")]
 public sealed class WorkNotificationRule : WorkRow
 {
+    [SugarColumn(ColumnDataType="nvarchar(64)",DefaultValue=" ")] public string EmailAgentCode { get; set; } = "";
     [SugarColumn(ColumnDataType="nvarchar(4000)",DefaultValue=" ")] public string IncludedDates { get; set; } = "";
     [SugarColumn(ColumnDataType="nvarchar(4000)",DefaultValue=" ")] public string ExcludedDates { get; set; } = "";
     public bool Enabled { get; set; }
@@ -227,4 +228,21 @@ public sealed class WorkNotificationRule : WorkRow
     [SugarColumn(ColumnDataType = "nvarchar", Length = 32)] public string EmployeeAudience { get; set; } = "ActiveOrChanged";
     [SugarColumn(ColumnDataType = "nvarchar", Length = 80)] public string Channels { get; set; } = "Inbox";
     public int CatchUpMinutes { get; set; } = 120;
+}
+
+[SugarTable("work_mail_content")]
+public sealed class WorkMailContent
+{
+ [SugarColumn(IsPrimaryKey=true,Length=64)] public string Id {get;set;}="";
+ [SugarColumn(Length=32)] public string AppCode {get;set;}="";
+ [SugarColumn(Length=64)] public string RecipientId {get;set;}="";
+ [SugarColumn(ColumnDataType="nvarchar(max)")] public string TaskIdsJson {get;set;}="[]";
+ [SugarColumn(ColumnDataType="nvarchar(max)")] public string SourceJson {get;set;}="{}";
+ [SugarColumn(ColumnDataType="nvarchar(max)")] public string Body {get;set;}="";
+ [SugarColumn(Length=64)] public string AgentCode {get;set;}="";
+ [SugarColumn(Length=24)] public string Status {get;set;}="Pending";
+ [SugarColumn(Length=32,IsNullable=true)] public string? LeaseOwner {get;set;}
+ [SugarColumn(IsNullable=true)] public DateTime? LeaseUntilUtc {get;set;}
+ [SugarColumn(IsNullable=true)] public long? EmailTaskId {get;set;}
+ public DateTime CutoffUtc {get;set;}
 }

@@ -14,6 +14,28 @@ public sealed partial class WorkTaskService
         foreach (var row in await db.Queryable<WorkDelivery>().Where(x => x.Channel != "Inbox" && x.Status == "Pending").Take(20).ToListAsync())
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // Model HTTP calls run before the short delivery transaction.
+            if(row.Channel=="Email")
+            {
+                try
+                {
+                    if(ChannelServices==null)throw new InvalidOperationException("邮件通道服务未配置");
+                    using var operation=DatabaseOperationScope.Begin(scope);
+                    await ChannelServices.GetRequiredService<Interface.IEmailPushService>().EnqueueWorkTaskAsync(row.Id);
+                }
+                catch(WorkMailBusyException){continue;}
+                catch(Exception e) when(e is not OperationCanceledException)
+                {
+                    var error = e is UnauthorizedAccessException
+                        ? "邮件权限已变化，投递停止"
+                        : "邮件汇总或入队失败，请检查「工作任务邮件汇总」的模型绑定及邮件设置后重试";
+                    await db.Updateable<WorkDelivery>()
+                        .SetColumns(x => new WorkDelivery { Status = "Failed", Error = error })
+                        .Where(x => x.Id == row.Id && x.Status == "Pending")
+                        .ExecuteCommandAsync();
+                    continue;
+                }
+            }
             var enqueue=await db.Ado.UseTranAsync(async () =>
             {
             await LockAsync(db,"work-delivery:"+row.Id);

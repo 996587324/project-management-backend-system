@@ -15,7 +15,8 @@ public sealed partial class EmailPushService(
     IEmailPushDatabaseInitializer initializer,
     IEmailSecretProtector secrets,
     IEmailTransport transport,
-    ISystemApplicationService? applications = null) : IEmailPushService
+    ISystemApplicationService? applications = null,
+    IAgentModelClient? workMailModel = null) : IEmailPushService
 {
     private ISqlSugarClient Db => DatabaseOperationScope.GetConnection(scope, "calmadmin");
 

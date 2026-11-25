@@ -58,7 +58,9 @@ public sealed class AgentModelConfigurationResolver : IAgentModelConfigurationRe
             .Cast<AgentModelProviderEntity>()
             .DistinctBy(x => x.Id)
             .ToList();
-        if (selectedProviders.Count == 0) selectedProviders = providers;
+        // 工作任务摘要含业务内容，只发给管理员显式绑定的平台。
+        if (selectedProviders.Count == 0 && normalizedAgentCode != AgentCodes.WorkTaskMail)
+            selectedProviders = providers;
 
         return selectedProviders
             .Select(x => ToRuntime(x, normalizedAgentCode, ownerUserId))
