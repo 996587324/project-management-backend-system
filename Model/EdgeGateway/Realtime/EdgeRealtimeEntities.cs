@@ -11,6 +11,9 @@ public class EdgeRealtimeDeviceSnapshotEntity
     [SugarColumn(IsPrimaryKey = true, IsIdentity = true)]
     public long Id { get; set; }
 
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? SourceKind { get; set; }
+
     [SugarColumn(Length = 128)]
     public string DeviceCode { get; set; } = string.Empty;
 

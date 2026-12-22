@@ -76,6 +76,7 @@ public sealed class SystemApplicationAccessFilter(ISystemApplicationService appl
 
     private static bool IsInfrastructure(ControllerActionDescriptor action, ActionExecutingContext context)
     {
+        if (action.ControllerName == "MaintenanceDevice") return true;
         if (action.ControllerName == "WorkTaskUploads" && action.ActionName == "Content") return true;
         // MCP/OpenAPI 数据入口使用内网匿名直连；兼容换取令牌接口也自行处理凭据，均不走后台 A/B 会话校验。
         if (action.ControllerName is "ExternalTool" or "ExternalMcp" or "ExternalToolToken") return true;
@@ -104,6 +105,7 @@ public sealed class SystemApplicationAccessFilter(ISystemApplicationService appl
         var name = action.ActionName;
         return action.ControllerName switch
         {
+            "Maintenance" => ["Maintenance"],
             "Menu" => ["Menu"],
             "Role" => ["Role"],
             "UserInfo" => name == "ChangePassword" ? ["Dashboard"] : ["User"],
@@ -117,6 +119,7 @@ public sealed class SystemApplicationAccessFilter(ISystemApplicationService appl
                 name.Contains("File") ? ["ProjectFile"] : name.Contains("Task") ? ["TaskBoard"] : ["ProjectLedger"],
             "BusinessBill" => ["ProjectLedger"],
             "EdgeRealtimeData" => ["EdgeGatewayConsole"],
+            "TclIot" => ["EdgeGatewayConsole"],
             "EdgeGateway" => name.Contains("DataTrace") ? ["EdgeDataTrace", "EdgeDataTraceDetail"] : ["EdgeGatewayConsole"],
             "EdgeDeviceCardPush" => ["ProductionDashboardDeviceCardConfig"],
             "EdgeDashboardExport" => ["ProductionDashboardBoard", "ProductionDashboardConfig"],

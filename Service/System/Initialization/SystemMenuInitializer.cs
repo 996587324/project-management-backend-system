@@ -348,7 +348,27 @@ internal sealed class SystemMenuInitializer
             isHide: true);
     }
 
-    /// <summary>确保一个 Agent 子菜单存在，菜单编号按当前根菜单子项顺序生成。</summary>
+    /// <summary>兼容旧版中转管理菜单名，并补齐系统 A 的菜单关联。</summary>
+    public static async Task SeedMaintenanceAsync(ISqlSugarClient db)
+    {
+        var root = await db.Queryable<sys_menu>().FirstAsync(x =>
+            x.ParentId == "0" && (x.Path == "/edge-gateway" || x.MenuName == "EdgeGateway"));
+        if (root == null) return;
+        var tx = await db.Ado.UseTranAsync(async () =>
+        {
+            await EnsureAgentChildMenuAsync(db, root.MenuId, "Maintenance", "maintenance",
+                "/maintenance", "上位机运维", 95, "R_SUPER,R_ADMIN", icon: "ri:computer-line");
+            var menu = await db.Queryable<sys_menu>().FirstAsync(x =>
+                x.ParentId == root.MenuId && x.MenuName == "Maintenance");
+            if (menu == null) return;
+            var mappings = db.Queryable<Model.SystemApplications.SysApplicationMenuEntity>();
+            if (!await mappings.AnyAsync(x => x.MenuId == menu.MenuId && x.AppCode == "A"))
+                await db.Insertable(new Model.SystemApplications.SysApplicationMenuEntity
+                    { AppCode = "A", MenuId = menu.MenuId }).ExecuteCommandAsync();
+        });
+        if (!tx.IsSuccess) throw tx.ErrorException;
+    }
+
     private static async Task EnsureAgentChildMenuAsync(
         ISqlSugarClient db,
         string rootId,

@@ -41,6 +41,7 @@ public sealed class EdgeGatewayDatabaseInitializer : IEdgeGatewayDatabaseInitial
 
             cancellationToken.ThrowIfCancellationRequested();
             var stopwatch = Stopwatch.StartNew();
+            MaintenanceService.Initialize(_db);
             _logger.LogInformation("Initializing EdgeGateway center database tables and indexes.");
 
             // WebSocket 接收报文单独存放，首次启动时自动创建日志数据库。
@@ -68,6 +69,7 @@ public sealed class EdgeGatewayDatabaseInitializer : IEdgeGatewayDatabaseInitial
             RunInitializationStep(nameof(EdgeDataTracePointEntity), () => _webSocketLogDb.CodeFirst.InitTables<EdgeDataTracePointEntity,
                 EdgeDataTraceLatestEntity, EdgeDataTraceExportTaskEntity>());
             RunInitializationStep("PrepareRealtimeSnapshotSchema", _databaseMaintenanceService.PrepareRealtimeSnapshotSchema);
+            RunInitializationStep("TclIot", () => TclIotSchema.Initialize(_db));
             RunInitializationStep(nameof(EdgeRealtimeDeviceSnapshotEntity), () => _db.CodeFirst.InitTables<EdgeRealtimeDeviceSnapshotEntity>());
             RunInitializationStep(nameof(EdgeRealtimeDeviceFieldLatestEntity), () => _db.CodeFirst.InitTables<EdgeRealtimeDeviceFieldLatestEntity>());
             RunInitializationStep(nameof(EdgeDashboardRobotBindingEntity), () => _db.CodeFirst.InitTables<EdgeDashboardRobotBindingEntity,

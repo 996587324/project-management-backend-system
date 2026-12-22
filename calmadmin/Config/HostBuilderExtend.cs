@@ -196,6 +196,13 @@ namespace 上传MES.Config
             // 在 Worker 和自动转发循环启动前，只初始化一次 EdgeGateway 中心数据库结构。
             builder.Services.AddHostedService<EdgeGatewayDatabaseInitializationHostedService>();
             builder.Services.AddHostedService<EdgeRealtimeFieldBackfillHostedService>();
+            builder.Services.AddScoped<MaintenanceService>();
+            builder.Services.AddScoped<TclIotService>();
+            builder.Services.AddScoped<ITclIotLoginProvider, TclIotBrowserLoginProvider>();
+            builder.Services.AddHttpClient<TclIotClient>(client => client.Timeout = TimeSpan.FromSeconds(30))
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+            builder.Services.AddHostedService<TclIotHostedService>();
+            builder.Services.AddHostedService<TclIotAuthHostedService>();
             builder.Services.AddHostedService<calmadmin.HostedServices.EdgeRealtimeHistoryCleanupHostedService>();
             builder.Services.AddHostedService<EdgeDeviceCardPushHostedService>();
             builder.Services.AddHostedService<EdgeGatewayHostedService>();

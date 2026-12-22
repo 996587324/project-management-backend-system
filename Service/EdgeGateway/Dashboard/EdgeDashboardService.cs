@@ -1122,10 +1122,13 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
                 CardName = card.CardName,
                 DeviceMark = card.DeviceMark,
                 ModelMark = card.ModelMark ?? snapshot?.ModelMark,
+                SourceKind = snapshot?.SourceKind,
                 DataOnline = dataOnline,
                 DataTime = snapshot?.DataTime,
                 ReceiveTime = snapshot?.ReceiveTime,
-                Status = ResolveDeviceCardStatus(card, envelope, dataOnline)
+                Status = snapshot?.SourceKind == "TclIot" && string.IsNullOrWhiteSpace(card.StatusSourcePath)
+                    ? (dataOnline ? "SNAPSHOT" : "STALE")
+                    : ResolveDeviceCardStatus(card, envelope, dataOnline)
             };
             var modelMark = NormalizeModelMark(card.ModelMark ?? snapshot?.ModelMark ?? string.Empty);
             foreach (var field in fields.Where(x => x.CardId == card.Id))

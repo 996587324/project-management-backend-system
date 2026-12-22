@@ -16,6 +16,13 @@ if (args.Contains("--process-formula-worker", StringComparer.Ordinal))
     return;
 }
 var builder = WebApplication.CreateBuilder(args);
+if (args.Contains("--check-tcl-browser", StringComparer.Ordinal) || args.Contains("--check-tcl-edge", StringComparer.Ordinal))
+{
+    if (args.Contains("--check-tcl-edge", StringComparer.Ordinal)) builder.Configuration["TclIot:Browser"] = "edge";
+    var probe = new TclIotBrowserLoginProvider(configuration: builder.Configuration);
+    Environment.ExitCode = await probe.CheckBrowserAsync(Console.WriteLine) ? 0 : 1;
+    return;
+}
 
 // Add services to the container.
 

@@ -661,6 +661,7 @@ public class EdgeDashboardDeviceCardRuntimeFieldDto
 /// <summary>设备卡片看板的一张实时卡。</summary>
 public class EdgeDashboardDeviceCardRuntimeDto
 {
+    public string? SourceKind { get; set; }
     public long CardId { get; set; }
     public string LineCode { get; set; } = string.Empty;
     public string CardCode { get; set; } = string.Empty;

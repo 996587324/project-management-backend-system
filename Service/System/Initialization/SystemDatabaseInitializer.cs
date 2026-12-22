@@ -40,6 +40,7 @@ public sealed class SystemDatabaseInitializer
             await SeedAccountsAsync(db, cancellationToken);
             await new SystemMenuInitializer(db, _logger).SeedAsync(cancellationToken);
             await SystemApplicationSchema.InitializeAsync(db);
+            await SystemMenuInitializer.SeedMaintenanceAsync(db);
             await ProcessBoardMenus.SeedAsync(db);
             await PushCenterMenus.SeedAsync(db);
             await HourlyProductionMenus.SeedAsync(db);
