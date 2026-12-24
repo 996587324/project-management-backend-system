@@ -128,6 +128,7 @@ public sealed class ProcessFieldRuntime
     public string? Error { get; set; }
     public DateTime? DataTime { get; set; }
     public DateTime CalculatedAt { get; set; }
+    public bool IsStale { get; set; }
     public string SourceTimesJson { get; set; } = "{}";
 }
 

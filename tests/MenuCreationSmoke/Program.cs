@@ -33,6 +33,35 @@ try
         IsAutoCloseConnection = true, ConnectionString = new SqlConnectionStringBuilder(server) { InitialCatalog = database }.ConnectionString });
     await new SystemDatabaseInitializer(scope, new LoggerFactory().CreateLogger<SystemDatabaseInitializer>()).InitializeAsync(default);
     var db = scope.GetConnectionScope("calmadmin");
+    string[] baseNames = ["Dashboard","Console","System","User","Role","UserCenter","Menus","UserActivity",
+        "Result","ResultSuccess","ResultFail","Exception","403","404","500","projectmanage","ProjectFile","ProjectLedger","TaskBoard"];
+    var initial = await db.Queryable<sys_menu>().ToListAsync();
+    var assigned = (await db.Queryable<SysApplicationMenuEntity>().Where(x => x.AppCode == "A").ToListAsync())
+        .Select(x => x.MenuId).ToHashSet();
+    Check(baseNames.All(name => initial.Count(x => x.MenuName == name && assigned.Contains(x.MenuId)) == 1),
+        "fresh database includes all 19 base routes assigned to A");
+    var system = initial.Single(x => x.MenuName == "System");
+    Check(initial.Single(x => x.MenuName == "ApplicationAdministration").ParentId == system.MenuId &&
+          initial.Single(x => x.MenuName == "Menus").GetMetaAuthList().Count == 3,
+          "administration entry under System and button metadata initialized");
+    var bCount = await db.Queryable<SysApplicationMenuEntryEntity>().Where(x => x.AppCode == "B").CountAsync();
+    var missing = initial.Single(x => x.MenuName == "UserActivity");
+    await db.Deleteable<SysApplicationMenuEntity>().Where(x => x.AppCode == "A" && x.MenuId == missing.MenuId).ExecuteCommandAsync();
+    await db.Deleteable<sys_menu>().Where(x => x.MenuId == missing.MenuId).ExecuteCommandAsync();
+    await db.Updateable<sys_menu>().SetColumns(x => x.Path == "/custom-system").Where(x => x.MenuId == system.MenuId).ExecuteCommandAsync();
+    await db.Updateable<sys_menu>().SetColumns(x => new sys_menu { MenuName = "CustomRole", MetaTitle = "自定义角色",
+        Status = false, MetaRoles = "CUSTOM" }).Where(x => x.MenuName == "Role").ExecuteCommandAsync();
+    for (int i = 0; i < 2; i++)
+        await new SystemDatabaseInitializer(scope, new LoggerFactory().CreateLogger<SystemDatabaseInitializer>()).InitializeAsync(default);
+    var restored = await db.Queryable<sys_menu>().ToListAsync();
+    var activity = restored.Single(x => x.MenuName == "UserActivity");
+    Check(restored.Count == initial.Count && activity.ParentId == system.MenuId && activity.Component == "/system/user-activity" &&
+          await db.Queryable<SysApplicationMenuEntity>().AnyAsync(x => x.AppCode == "A" && x.MenuId == activity.MenuId),
+          "repeat initialization restores missing child and A mapping under custom parent without duplicates");
+    Check(restored.Any(x => x.MenuName == "CustomRole" && x.Status == false && x.MetaTitle == "自定义角色" && x.MetaRoles == "CUSTOM") &&
+          restored.Any(x => x.MenuId == system.MenuId && x.Path == "/custom-system") &&
+          await db.Queryable<SysApplicationMenuEntryEntity>().Where(x => x.AppCode == "B").CountAsync() == bCount,
+          "existing metadata, disabled state, role restrictions and B menus preserved");
     var mapper = new MapperConfiguration(cfg => cfg.AddProfile<AutoMapperConfigs>()).CreateMapper();
     var service = new MenuService(scope, mapper);
     Check(await db.Queryable<sys_menu>().AnyAsync(x => x.MenuId == "940000001"), "fixture reproduces existing child ID that previously collided with root creation");

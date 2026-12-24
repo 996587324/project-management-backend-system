@@ -27,7 +27,6 @@ internal sealed class SystemMenuInitializer
         await RunStepAsync("EdgeGateway", EnsureEdgeGatewayMenuAsync);
         cancellationToken.ThrowIfCancellationRequested();
         await RunStepAsync("ProductionDashboard", EnsureProductionDashboardMenuAsync);
-        await RunStepAsync("UserActivity", EnsureUserActivityMenuAsync);
     }
 
     private async Task RunStepAsync(string module, Func<Task> initialize)
@@ -42,24 +41,6 @@ internal sealed class SystemMenuInitializer
             _logger.LogInformation("System menu initialization step {Module} took {ElapsedMilliseconds} ms.",
                 module, stopwatch.ElapsedMilliseconds);
         }
-    }
-
-    /// <summary>生产环境由后端菜单动态注册，确保管理员可进入用户行为日志页面。</summary>
-    private async Task EnsureUserActivityMenuAsync()
-    {
-        var db = _db;
-        var systemRoot = await db.Queryable<sys_menu>().FirstAsync(x =>
-            x.ParentId == "0" && (x.MenuName == "System" || x.Path == "/system"));
-        if (systemRoot == null) return;
-        await EnsureAgentChildMenuAsync(
-            db,
-            systemRoot.MenuId,
-            "UserActivity",
-            "user-activity",
-            "/system/user-activity",
-            "用户行为日志",
-            90,
-            "R_SUPER,R_ADMIN");
     }
 
     private async Task EnsureAgentMenuAsync()
@@ -358,6 +339,14 @@ internal sealed class SystemMenuInitializer
         {
             await EnsureAgentChildMenuAsync(db, root.MenuId, "Maintenance", "maintenance",
                 "/maintenance", "上位机运维", 95, "R_SUPER,R_ADMIN", icon: "ri:computer-line");
+            await EnsureAgentChildMenuAsync(db, root.MenuId, "EdgeSourceManagement", "sources",
+                "/edge-gateway/sources", "数据源管理", 94, "R_SUPER,R_ADMIN", icon: "ri:database-2-line");
+            var sourceMenu = await db.Queryable<sys_menu>().FirstAsync(x =>
+                x.ParentId == root.MenuId && x.MenuName == "EdgeSourceManagement");
+            if (sourceMenu != null && !await db.Queryable<Model.SystemApplications.SysApplicationMenuEntity>()
+                    .AnyAsync(x => x.MenuId == sourceMenu.MenuId && x.AppCode == "A"))
+                await db.Insertable(new Model.SystemApplications.SysApplicationMenuEntity
+                    { AppCode = "A", MenuId = sourceMenu.MenuId }).ExecuteCommandAsync();
             var menu = await db.Queryable<sys_menu>().FirstAsync(x =>
                 x.ParentId == root.MenuId && x.MenuName == "Maintenance");
             if (menu == null) return;

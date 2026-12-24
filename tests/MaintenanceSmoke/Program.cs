@@ -4,6 +4,23 @@ using Model.Maintenance;
 using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
+var clock = new BoardClock();
+var monitor = new BoardMonitor(clock);
+var access = new Model.SystemApplications.ApplicationAccessContext {AppCode="A",UserId="viewer",Permissions=["ProcessBoard"]};
+var beat = new BoardBeat(Guid.NewGuid(),"process","W1","ok",false,null);
+monitor.Beat(access,beat);
+try { monitor.Beat(access,beat with {Kind="device"}); throw new Exception("permission"); } catch(UnauthorizedAccessException){}
+try { monitor.Refresh("B",beat.Id); throw new Exception("cross app"); } catch(ArgumentException){}
+monitor.Refresh("A",beat.Id);
+if(monitor.Beat(access,beat with {Editing=true})!=null) throw new Exception("editing");
+var cmd=monitor.Beat(access,beat) ?? throw new Exception("missing command");
+if(monitor.Beat(access,beat with {Ack=cmd})!=null) throw new Exception("ack");
+monitor.Refresh("A",beat.Id);
+clock.Advance();
+try { monitor.Refresh("A",beat.Id); throw new Exception("offline"); } catch(ArgumentException){}
+if(monitor.Beat(access,beat)!=null) throw new Exception("expired");
+monitor.Beat(new Model.SystemApplications.ApplicationAccessContext {AppCode="A",UserId="viewer",Permissions=["ProductionDashboardDeviceCards"]},beat with {Kind="device",Id=Guid.NewGuid()});
+Console.WriteLine("PASS board heartbeat, permissions, app isolation, editing, refresh, acknowledgement and timeout");
 var name="CodexMaintenance_"+Guid.NewGuid().ToString("N");
 var root=Path.Combine(Path.GetTempPath(),name);
 var builder=new SqlConnectionStringBuilder(@"Server=(localdb)\MSSQLLocalDB;Integrated Security=true;Encrypt=false");
@@ -125,6 +142,11 @@ Console.WriteLine("PASS initialization twice, nullable columns, registration, si
 SqlConnection.ClearAllPools();
 await new SqlCommand($"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}]",master).ExecuteNonQueryAsync();
 if(Directory.Exists(root))Directory.Delete(root,true);
+}
+class BoardClock : TimeProvider {
+    private DateTimeOffset now = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => now;
+    public void Advance() => now = now.AddSeconds(61);
 }
 class Host:IWebHostEnvironment{
 public string ApplicationName{get;set;}="test";public string EnvironmentName{get;set;}="Test";public string ContentRootPath{get;set;}="";public IFileProvider ContentRootFileProvider{get;set;}=new NullFileProvider();public string WebRootPath{get;set;}="";public IFileProvider WebRootFileProvider{get;set;}=new NullFileProvider();

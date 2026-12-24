@@ -22,8 +22,17 @@ public sealed partial class TclIotService
     {
         var device = await DeviceAsync(id);
         if (!manual && !device.Enabled) return;
-        var parameters = Parameters(device).Where(x => x.Enabled).ToList();
-        if (parameters.Count == 0) throw new InvalidOperationException("请先同步并选择采集参数");
+        var parameters = Parameters(device).Where(x => x.Enabled && !x.Missing).ToList();
+        if (parameters.Count == 0)
+        {
+            if (manual) throw new InvalidOperationException("请先同步并选择有效采集参数");
+            using var idleDb = Db;
+            var next = DateTime.UtcNow.AddSeconds(device.PollIntervalSeconds);
+            await idleDb.Updateable<TclIotDevice>().SetColumns(x => new TclIotDevice
+                { NextPollAtUtc = next, LastError = "没有有效采集参数，等待目录恢复或重新选择" })
+                .Where(x => x.Id == id && x.Version == device.Version).ExecuteCommandAsync();
+            return;
+        }
         var connection = await ConnectionAsync(device.ConnectionId);
         var owner = Guid.NewGuid().ToString("N");
         var now = DateTime.UtcNow;
@@ -97,7 +106,7 @@ public sealed partial class TclIotService
             throw new InvalidOperationException("平台返回的设备身份与配置不一致");
     }
 
-    private static async Task StoreAsync(ISqlSugarClient db, TclIotDevice device, TclIotConnection connection,
+    private async Task StoreAsync(ISqlSugarClient db, TclIotDevice device, TclIotConnection connection,
         string owner, Dictionary<string, object?> decoded, string raw, List<string> issues, CancellationToken cancellationToken)
     {
         await using var catalogLock = await EdgeModelFieldCatalogGuard.EnterAsync(db);
@@ -109,6 +118,8 @@ public sealed partial class TclIotService
             var next = fetched.AddSeconds(device.PollIntervalSeconds);
             var transaction = await db.Ado.UseTranAsync(async () =>
             {
+                // 与策略保存统一按配置锁、连接、设备的顺序访问。
+                if (router != null) await EdgeSourceRouter.EnterConfigurationAsync(db);
                 // 同时锁住连接和设备版本；保存配置与旧请求提交无法交错。
                 var connectionLocked = await db.Updateable<TclIotConnection>().SetColumns(x => x.AuthStatus == "Valid")
                     .Where(x => x.Id == connection.Id && x.Version == connection.Version && x.Enabled).ExecuteCommandAsync();
@@ -122,7 +133,8 @@ public sealed partial class TclIotService
                 var row = recent.Count >= 5 ? recent[0] : new TclIotRecentSnapshot { DeviceId = device.Id, Slot = Enumerable.Range(0, 5).Except(recent.Select(x => x.Slot)).First() };
                 row.FetchedAtUtc = fetched; row.PayloadJson = raw; row.IssuesJson = System.Text.Json.JsonSerializer.Serialize(issues);
                 if (row.Id == 0) await db.Insertable(row).ExecuteCommandAsync(); else await db.Updateable(row).ExecuteCommandAsync();
-                var existing = await db.Queryable<EdgeRealtimeDeviceSnapshotEntity>().FirstAsync(x => x.TenantMark == device.TenantMark && x.DeviceCode == device.DeviceMark);
+                var existing = router != null ? null : await db.Queryable<EdgeRealtimeDeviceSnapshotEntity>()
+                    .FirstAsync(x => x.TenantMark == device.TenantMark && x.DeviceCode == device.DeviceMark);
                 var snapshot = new EdgeRealtimeDeviceSnapshotEntity
                 {
                     Id = existing?.Id ?? 0, TenantMark = device.TenantMark, DeviceCode = device.DeviceMark, ModelMark = device.ModelMark,
@@ -130,8 +142,17 @@ public sealed partial class TclIotService
                     // 上游 ts 为查询时刻，messageId 可为空，不伪装为生产事件时间或编号。
                     DataListJson = JsonConvert.SerializeObject(new[] { new EdgeRealtimeDataItemDto { Data = decoded } })
                 };
-                await EdgeRealtimeFieldLatestStore.ApplyAsync(db, snapshot, existing);
-                if (snapshot.Id == 0) await db.Insertable(snapshot).ExecuteCommandAsync(); else await db.Updateable(snapshot).ExecuteCommandAsync();
+                if (router != null)
+                {
+                    var decision = await router.ApplyAsync(db, snapshot, decoded, EdgeSourceRouter.Iot,
+                        device.PollIntervalSeconds, cancellationToken);
+                    if (!decision.Applied) return;
+                }
+                else
+                {
+                    await EdgeRealtimeFieldLatestStore.ApplyAsync(db, snapshot, existing);
+                    if (snapshot.Id == 0) await db.Insertable(snapshot).ExecuteCommandAsync(); else await db.Updateable(snapshot).ExecuteCommandAsync();
+                }
                 var paths = (await db.Queryable<EdgeDashboardModelFieldCatalogEntity>()
                     .Where(x => x.ModelMark == device.ModelMark).Select(x => x.SourcePath).ToListAsync())
                     .ToHashSet(StringComparer.Ordinal);

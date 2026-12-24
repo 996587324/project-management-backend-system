@@ -34,11 +34,15 @@ public sealed class TclIotDevice
     [SugarColumn(Length = 64)] public string ModelMark { get; set; } = "";
     [SugarColumn(Length = 128)] public string DeviceMark { get; set; } = "";
     [SugarColumn(Length = 64)] public string PlatformDeviceId { get; set; } = "";
-    public int PollIntervalSeconds { get; set; } = 5;
+    public int PollIntervalSeconds { get; set; } = 180;
     public bool Enabled { get; set; }
     public int Version { get; set; } = 1;
     [SugarColumn(ColumnDataType = "nvarchar(max)")] public string ParametersJson { get; set; } = "[]";
     public DateTime NextPollAtUtc { get; set; } = DateTime.UtcNow;
+    [SugarColumn(IsNullable = true)] public DateTime? NextCatalogAtUtc { get; set; } = DateTime.UtcNow;
+    [SugarColumn(IsNullable = true)] public DateTime? LastCatalogAtUtc { get; set; }
+    [SugarColumn(IsNullable = true)] public DateTime? CatalogLeaseUntilUtc { get; set; }
+    [SugarColumn(IsNullable = true, Length = 256)] public string? CatalogError { get; set; }
     [SugarColumn(IsNullable = true)] public DateTime? LastSuccessAtUtc { get; set; }
     [SugarColumn(IsNullable = true)] public DateTime? LastAttemptAtUtc { get; set; }
     [SugarColumn(IsNullable = true, Length = 64)] public string? LeaseOwner { get; set; }
@@ -65,6 +69,19 @@ public sealed class TclIotParameter
     public string DisplayName { get; set; } = "";
     public string ValueType { get; set; } = "String";
     public bool Enabled { get; set; } = true;
+    public bool Missing { get; set; }
+}
+
+[SugarTable("EdgeTclIotCatalogChange")]
+[SugarIndex("IX_TclIotCatalog_Device", nameof(DeviceId), OrderByType.Asc, nameof(Id), OrderByType.Desc)]
+public sealed class TclIotCatalogChange
+{
+    [SugarColumn(IsPrimaryKey = true, IsIdentity = true)] public long Id { get; set; }
+    public int DeviceId { get; set; }
+    public DateTime AtUtc { get; set; } = DateTime.UtcNow;
+    [SugarColumn(ColumnDataType = "nvarchar(max)")] public string Added { get; set; } = "[]";
+    [SugarColumn(ColumnDataType = "nvarchar(max)")] public string Removed { get; set; } = "[]";
+    [SugarColumn(ColumnDataType = "nvarchar(max)")] public string Restored { get; set; } = "[]";
 }
 
 public sealed class TclIotConnectionSave
@@ -97,7 +114,7 @@ public sealed class TclIotDeviceSave
     public string ModelMark { get; set; } = "";
     public string DeviceMark { get; set; } = "";
     public string PlatformDeviceId { get; set; } = "";
-    public int PollIntervalSeconds { get; set; } = 5;
+    public int PollIntervalSeconds { get; set; } = 180;
     public bool Enabled { get; set; }
 }
 

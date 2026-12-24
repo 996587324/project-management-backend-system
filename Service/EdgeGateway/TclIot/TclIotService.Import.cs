@@ -103,7 +103,8 @@ public sealed partial class TclIotService
                     input.Device.PlatformDeviceId != PlatformId(r,4) || input.Device.TenantMark != Text(r,1) ||
                     input.Device.DeviceMark != Text(r,3)) throw new ArgumentException("找不到身份一致的采集设备");
                 input.Fields.Add(new() { ParamMark = ParameterMark(r.GetCell(5)?.ToString()),
-                    DisplayName = Text(r,6), ValueType = Text(r,7), Enabled = Flag(r,8) });
+                    DisplayName = Text(r,6), ValueType = Text(r,7), Missing = Text(r,8) is "失效-是" or "失效-否",
+                    Enabled = Text(r,8) switch { "失效-是" => true, "失效-否" => false, _ => Flag(r,8) } });
             }
             if (book.NumberOfSheets < 3 || links.Count == 0) throw new ArgumentException("缺少采集参数表或平台连接");
             foreach (var input in devices.Values)

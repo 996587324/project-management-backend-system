@@ -91,6 +91,7 @@ public sealed class SystemApplicationAccessFilter(ISystemApplicationService appl
 
     private static bool IsScopedEndpoint(ControllerActionDescriptor action) =>
         action.ControllerName == "UserProfile" && action.ActionName is "GetAvatarInfo" or "GetAvatar" or "UploadAvatar" or "ResetAvatar" ||
+        action.ControllerName == "BoardMonitor" && action.ActionName == "Beat" ||
         action.ControllerName is "EdgeRealtimeHistory" or "WorkTasks" or "WorkTaskAdmin" or "WorkTaskKeys" or "WorkTaskUploads" or "WorkTaskAttachments" or "SystemApplications" or "SharedData" or "SourceCatalog" or "ProcessBoard" or "WeChatClawBotAi" or "WeChatClawBot" or "EmailPush" or "WeChatPushQueue" or "HourlyProduction" ||
         action.ControllerName == "UserInfo" && action.ActionName == "GetUserInfo" ||
         action.ControllerName == "Menu" && action.ActionName == "GetMenuTree" ||

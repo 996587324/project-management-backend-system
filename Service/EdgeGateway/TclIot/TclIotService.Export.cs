@@ -82,7 +82,8 @@ public sealed partial class TclIotService
                     fieldRow = 1;
                 }
                 Row(fieldSheet, fieldRow++, d.ConnectionId.ToString(), d.TenantMark, d.ModelMark,
-                    d.DeviceMark, d.PlatformDeviceId, p.ParamMark, p.DisplayName, p.ValueType, Flag(p.Enabled));
+                    d.DeviceMark, d.PlatformDeviceId, p.ParamMark, p.DisplayName, p.ValueType,
+                    p.Missing ? "失效-" + Flag(p.Enabled) : Flag(p.Enabled));
             }
         }
         cancellationToken.ThrowIfCancellationRequested();

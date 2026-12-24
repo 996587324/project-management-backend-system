@@ -102,6 +102,7 @@ try
     await ProcessBoardSchema.InitializeAsync(db);
     await ProcessBoardSchema.InitializeAsync(db);
     db.CodeFirst.InitTables<EdgeDashboardModelFieldCatalogEntity>();
+    db.CodeFirst.InitTables<EdgeSourcePolicy>();
     Check(await db.Queryable<ProcessBoardSettingEntity>().CountAsync() == 1, "fresh and repeat schema initialization");
     db.DbMaintenance.DropColumn("ProcessBoardSetting", "FormulaUseType");
     db.DbMaintenance.DropColumn("ProcessBoardSetting", "FormulaSignature");
@@ -203,6 +204,9 @@ try
     await Input("{\"temp\":null}");
     value = await db.Queryable<ProcessBoardValueEntity>().FirstAsync();
     Check(JsonConvert.DeserializeObject<ProcessFieldRuntime>(value.RuntimeJson)!.Error != null, "explicit null is not replaced with a fabricated zero");
+    await db.Updateable<ProcessBoardValueEntity>().SetColumns(v=>v.UpdateTime==DateTime.Now.AddDays(-1)).Where(v=>v.CardId==card.Id).ExecuteCommandAsync();
+    var boardRuntime=JsonConvert.SerializeObject(await service.GetRuntimeAsync(admin,line.Id));
+    Check(boardRuntime.Contains("\"IsStale\":true"),"stale process sampling is reported");
     var history = JsonConvert.SerializeObject(await service.GetHistoryAsync(admin, card.Id, "temperature", DateTime.Now.AddHours(-1), DateTime.Now.AddHours(1), 1, 50, false));
     Check(history.Contains("RuntimeJson"), "paginated original history is readable");
     var curve = JsonConvert.SerializeObject(await service.GetCurveAsync(admin, card.Id, "temperature", DateTime.Now.AddHours(-1), DateTime.Now.AddHours(1), 100, false));

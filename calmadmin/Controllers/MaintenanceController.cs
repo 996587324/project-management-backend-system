@@ -4,12 +4,41 @@ using Model.Maintenance;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 namespace calmadmin.Controllers;
+[ApiController, Authorize, Route("api/board-monitor")]
+public sealed class BoardMonitorController(BoardMonitor monitor, ISystemApplicationService applications) : ControllerBase
+{
+    [HttpPost("heartbeat")]
+    public async Task<IActionResult> Beat(BoardBeat beat)
+    {
+        var access = await applications.GetAccessAsync(User, true);
+        return Ok(new { code = 200, data = new { command = monitor.Beat(access, beat) } });
+    }
+}
+
 [ApiController,Authorize,Route("api/maintenance")]
 public sealed class MaintenanceController(MaintenanceService service,ISystemApplicationService applications):ControllerBase
 {
  private string Actor = "";
- private async Task Admin(){var a=await applications.GetAccessAsync(User,true);if(!a.PlatformAdministrator||!a.AllResources||!a.HasPermission("Maintenance")||string.IsNullOrEmpty(a.UserId))throw new UnauthorizedAccessException("需要上位机运维管理员权限");Actor=a.UserId;}
+ private string AppCode = "";
+ private async Task Admin(){var a=await applications.GetAccessAsync(User,true);if(!a.PlatformAdministrator||!a.AllResources||!a.HasPermission("Maintenance")||string.IsNullOrEmpty(a.UserId))throw new UnauthorizedAccessException("需要上位机运维管理员权限");Actor=a.UserId;AppCode=a.AppCode;}
  private static IActionResult OkData(object? data)=>new JsonResult(new {code=200,msg="success",data});
+ [HttpGet("boards")]
+ public async Task<IActionResult> Boards([FromServices] BoardMonitor monitor)
+ {
+     await Admin();
+     return OkData(monitor.List(AppCode));
+ }
+
+ [HttpPost("boards/{id:guid}/refresh")]
+ public async Task<IActionResult> RefreshBoard(Guid id, [FromServices] BoardMonitor monitor, [FromServices] ILogger<MaintenanceController> logger)
+ {
+     await Admin();
+     var app = AppCode;
+     monitor.Refresh(app,id);
+     logger.LogInformation("Board refresh requested by {Actor} in {App} for {Id}", Actor, app, id);
+     return OkData(true);
+ }
+
  [HttpGet("overview")]
  public async Task<IActionResult> Overview()
  {

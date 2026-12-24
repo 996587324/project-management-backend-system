@@ -34,7 +34,15 @@ try
           VALUES (N'legacy','legacy-token',0,1,'NotTested');
         """);
     TclIotSchema.Initialize(db);
+    await db.Ado.ExecuteCommandAsync("ALTER TABLE EdgeTclIotDevice DROP COLUMN NextCatalogAtUtc,LastCatalogAtUtc,CatalogLeaseUntilUtc,CatalogError");
+    await db.Insertable(new TclIotDevice { DeviceMark="legacy",Name="old",PollIntervalSeconds=30,Enabled=true })
+        .IgnoreColumns(x=>new {x.NextCatalogAtUtc,x.LastCatalogAtUtc,x.CatalogLeaseUntilUtc,x.CatalogError}).ExecuteCommandAsync();
     TclIotSchema.Initialize(db);
+    TclIotSchema.Initialize(db);
+    var previousDevice = await db.Queryable<TclIotDevice>().FirstAsync(x=>x.DeviceMark=="legacy");
+    Check(previousDevice.PollIntervalSeconds==30 && previousDevice.NextCatalogAtUtc!=null && previousDevice.LastCatalogAtUtc==null,
+        "legacy device retains settings and gains schedule without fake success");
+    await db.Deleteable<TclIotDevice>().Where(x=>x.Id==previousDevice.Id).ExecuteCommandAsync();
     Check((await db.Queryable<EdgeRealtimeDeviceSnapshotEntity>().FirstAsync()).SourceKind == null, "repeatable old schema migration preserves snapshot");
     var legacy = await db.Queryable<TclIotConnection>().FirstAsync(x => x.Name == "legacy");
     Check(legacy.AutoRenew == null && legacy.LastRefreshAtUtc == null && legacy.ProtectedToken == "legacy-token", "old connections migrate without fake timestamps or changing credentials");
@@ -54,12 +62,15 @@ try
     catch (UnauthorizedAccessException) { Check(true, "ordinary users cannot import IoT configuration"); }
     try { await api.ExportConfiguration(default); throw new Exception("ordinary user exported IoT configuration"); }
     catch (UnauthorizedAccessException) { Check(true, "ordinary users cannot export IoT configuration"); }
-    AccessProxy.Access = new ApplicationAccessContext { PlatformAdministrator = true, AllResources = true, Permissions = new() { "EdgeGatewayConsole" } };
+    try { await api.Sources(new EdgeSourceRouter(scope)); throw new Exception("ordinary user read source policies"); }
+    catch (UnauthorizedAccessException) { Check(true,"source management denies ordinary users"); }
+    AccessProxy.Access = new ApplicationAccessContext { UserId = "admin", PlatformAdministrator = true, AllResources = true, Permissions = new() { "EdgeGatewayConsole" } };
     Check(!JsonSerializer.Serialize(await api.Connections()).Contains("ProtectedToken"), "controller response excludes encrypted and plaintext credentials");
     var id = await service.SaveDeviceAsync(new() { ConnectionId = connectionId, Name = "test", TenantMark = "geek", ModelMark = "model", DeviceMark = "device", PlatformDeviceId = "2127337486792863745" });
     var device = await service.DeviceAsync(id);
     Check(device.LastSuccessAtUtc == null && device.LeaseUntilUtc == null && !device.Enabled, "new device persists nullable times without fake values");
-    var parameters = await service.SyncParametersAsync(id, default);
+    Check(device.PollIntervalSeconds==180 && (await service.DueCatalogAsync()).Contains(id),"new device queues initial catalog with 180 second interval");
+    var parameters = await service.SyncParametersAsync(id, default, true);
     Check(parameters.Count == 101 && handler.MetadataCalls == 2, "metadata pagination loads every parameter");
     device = await service.DeviceAsync(id);
     foreach (var parameter in parameters) parameter.Enabled = parameter.ParamMark is "p0" or "p1";
@@ -68,6 +79,59 @@ try
     await service.SaveDeviceAsync(new() { Id = id, Version = device.Version, ConnectionId = connectionId, Name = "test",
         TenantMark = "geek", ModelMark = "model", DeviceMark = "device", PlatformDeviceId = "2127337486792863745", Enabled = true });
     Check((await service.DueAsync(8)).Contains(id), "enabled device is scheduled with account-level admission");
+    if (args.Contains("--catalog-only"))
+    {
+        var saved = await service.DeviceAsync(id);
+        Check(saved.LastCatalogAtUtc.HasValue && saved.NextCatalogAtUtc?.Hour==18 && !(await service.DueCatalogAsync()).Contains(id),
+            "daily schedule at 02:00 China time");
+        await service.SyncParametersAsync(id,default);
+        Check((await service.DeviceAsync(id)).Version==saved.Version,"unchanged catalog does not invalidate edits");
+        parameters[0].DisplayName="manual";
+        parameters[0].ValueType="String";
+        await service.SaveParametersAsync(id,new(){Version=saved.Version,Parameters=parameters});
+        handler.ReplaceFirst=true;
+        Check(await service.QueueCatalogAsync([id, int.MaxValue])==1 && (await service.DueCatalogAsync()).Contains(id),"batch sync scheduled");
+        using (var services = new ServiceCollection().AddSingleton(service)
+            .AddSingleton(DispatchProxy.Create<IEdgeGatewayFeatureService, FeatureProxy>()).BuildServiceProvider())
+        using (var worker = new calmadmin.HostedServices.TclIotCatalogHostedService(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<calmadmin.HostedServices.TclIotCatalogHostedService>.Instance))
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await worker.StartAsync(deadline.Token);
+            while ((await service.DeviceAsync(id)).Version == saved.Version + 1)
+                await Task.Delay(50, deadline.Token);
+            await worker.StopAsync(default);
+        }
+        var result = TclIotService.Parameters(await service.DeviceAsync(id));
+        Check(result[0].Missing && result[0].Enabled && !result[2].Enabled && result.Last().ParamMark=="new" && result.Last().Enabled,
+            "missing and added fields retain original preferences");
+        await service.PollAsync(id,true,default);
+        Check(handler.LastRequestedFields.SequenceEqual(new[]{"p1","new"}),"poll excludes missing fields and collects additions");
+        handler.ReplaceFirst=false;
+        result=await service.SyncParametersAsync(id,default);
+        Check(!result[0].Missing && result[0].ValueType=="String" && result[0].DisplayName=="manual" && result[0].Enabled,
+            "restored field retains manual name, type and selection");
+        Check((await service.CatalogChangesAsync(id)).Count==3,"catalog change history");
+        handler.Incomplete=true;
+        var before=await service.DeviceAsync(id);
+        try {await service.SyncParametersAsync(id,default);throw new Exception("partial catalog accepted");}
+        catch(InvalidOperationException){}
+        var after=await service.DeviceAsync(id);
+        Check(before.ParametersJson==after.ParametersJson && after.CatalogError!=null && after.CatalogLeaseUntilUtc==null &&
+            after.NextCatalogAtUtc>DateTime.UtcNow.AddMinutes(14),"failed sync preserves catalog and schedules retry");
+        using var archive = await service.ExportConfigurationAsync(default);
+        await db.Deleteable<TclIotDevice>().Where(x => x.Id == id).ExecuteCommandAsync();
+        var plan = await service.ImportConfigurationAsync(archive, null, default);
+        archive.Position = 0;
+        await service.ImportConfigurationAsync(archive, plan.Confirmation, default);
+        var imported = await db.Queryable<TclIotDevice>().FirstAsync(x => x.DeviceMark == "device");
+        var inactive = TclIotService.Parameters(imported).Single(x => x.ParamMark == "new");
+        Check(imported.PollIntervalSeconds == 180 && inactive.Missing && inactive.Enabled,
+            "Excel round trip preserves interval and inactive field preferences");
+        Console.WriteLine("ALL CATALOG CHECKS PASSED");
+        return;
+    }
     await service.PollAsync(id, true, default);
     var snapshot = await db.Queryable<EdgeRealtimeDeviceSnapshotEntity>().FirstAsync(x => x.DeviceCode == "device");
     Check(snapshot.SourceKind == "TclIot" && snapshot.MessageId == null && snapshot.SourceTimestamp == null && snapshot.DataListJson.Contains("\"p0\":false"), "string false becomes Boolean without fabricated source event time");
@@ -80,6 +144,12 @@ try
     var issue = (await service.RecentAsync(id))[0];
     Check(issue.IssuesJson.Contains("p0") && (await db.Queryable<EdgeRealtimeDeviceFieldLatestEntity>().FirstAsync(x => x.SourcePath == "/data/p0")).ValueJson == "false", "invalid Boolean marked in quality issues and preserves last known value");
     handler.InvalidBoolean = false;
+    await SourceChecks.Run(scope, protection, http, id);
+    if (args.Contains("--sources-only"))
+    {
+        Console.WriteLine("ALL SOURCE CHECKS PASSED");
+        return;
+    }
     handler.WrongIdentity = true;
     var previous = (await service.DeviceAsync(id)).LastSuccessAtUtc;
     await Reject(() => service.PollAsync(id, true, default), "wrong upstream device rejected");
@@ -201,6 +271,8 @@ static async Task Reject(Func<Task> action, string message)
 sealed class PlatformHandler : HttpMessageHandler
 {
     public int MetadataCalls { get; private set; }
+    public bool ReplaceFirst { get; set; }
+    public bool Incomplete { get; set; }
     public bool InvalidBoolean { get; set; }
     public bool WrongIdentity { get; set; }
     public bool AuthExpired { get; set; }
@@ -215,7 +287,7 @@ sealed class PlatformHandler : HttpMessageHandler
         {
             MetadataCalls++;
             var second = request.RequestUri!.Query.Contains("pageNo=2");
-            result = new { code = 0, data = new { total = 101, records = Enumerable.Range(second ? 100 : 0, second ? 1 : 100).Select(i => new { paramMark = "p" + i, paramType = 5 }).ToArray() } };
+            result = new { code = 0, data = new { total = 101, records = Enumerable.Range(second ? 100 : 0, second ? (Incomplete ? 0 : 1) : 100).Select(i => new { paramMark = i==0 && ReplaceFirst ? "new" : "p" + i, paramType = 5 }).ToArray() } };
         }
         else
         {

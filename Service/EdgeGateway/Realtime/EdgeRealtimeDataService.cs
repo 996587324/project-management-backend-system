@@ -22,6 +22,7 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
     private readonly IEdgeDashboardService _dashboardService;
     private readonly ILogger<EdgeRealtimeDataService> _logger;
     private readonly IHourlyProductionIngress? _hourlyIngress;
+    private readonly EdgeSourceRouter? _router;
     private ISqlSugarClient Db => DatabaseOperationScope.GetConnection(_dbScope, "calmadmin");
 
     /// <summary>通过 IOC 注入项目现有 SqlSugarScope、AutoMapper 和全局功能开关。</summary>
@@ -32,7 +33,7 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
         IEdgeDashboardTelemetryProcessor telemetryProcessor,
         IEdgeDashboardService dashboardService,
         ILogger<EdgeRealtimeDataService> logger,
-        IHourlyProductionIngress? hourlyIngress = null)
+        IHourlyProductionIngress? hourlyIngress = null, EdgeSourceRouter? router = null)
     {
         _dbScope = dbScope;
         _mapper = mapper;
@@ -41,6 +42,7 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
         _dashboardService = dashboardService;
         _logger = logger;
         _hourlyIngress = hourlyIngress;
+        _router = router;
     }
 
     /// <summary>
@@ -54,7 +56,10 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
         try { return await ReceiveCoreAsync(dto,cancellationToken,id,utc); }
         catch { try { using var db=_dbScope.GetConnection("calmadmin").CopyNew();await EdgeRealtimeReceiveHistory.StatusAsync(db,utc,id,"Failed"); } catch { } throw; }
     }
-    private async Task<EdgeRealtimeReceiveResultDto> ReceiveCoreAsync(EdgeRealtimeDataReceiveDto dto,CancellationToken cancellationToken,string historyId,DateTime historyUtc)
+    public Task<EdgeRealtimeReceiveResultDto> ReceiveMqttAsync(EdgeRealtimeDataReceiveDto dto, CancellationToken token) =>
+        ReceiveCoreAsync(dto, token, Guid.NewGuid().ToString("N"), DateTime.UtcNow, "Mqtt");
+
+    private async Task<EdgeRealtimeReceiveResultDto> ReceiveCoreAsync(EdgeRealtimeDataReceiveDto dto,CancellationToken cancellationToken,string historyId,DateTime historyUtc,string kind="Http")
     {
         using var operation = DatabaseOperationScope.Begin(_dbScope);
         await _featureService.EnsureEnabledAsync();
@@ -83,13 +88,38 @@ public sealed class EdgeRealtimeDataService : IEdgeRealtimeDataService
         var payload=JsonConvert.SerializeObject(dto);
         await EdgeRealtimeReceiveHistory.AppendAsync(Db,new EdgeRealtimeReceiveRecord{Id=historyId,TenantMark=normalized.TenantMark!,DeviceMark=normalized.DeviceCode,ModelMark=normalized.ModelMark??known?.ModelMark??"",MessageId=normalized.MessageId,SourceTimestamp=normalized.SourceTimestamp,ReceivedAtUtc=historyUtc,PayloadJson=payload,PayloadBytes=Encoding.UTF8.GetByteCount(payload)});
         // 生产过站与最新快照是两种语义；先完成报文校验，再可靠保存旧时间补传。
-        if (_hourlyIngress != null)
+        if (_hourlyIngress != null && kind == "Http")
         {
             var productionTime = normalized.SourceTimestamp.HasValue
                 ? TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTimeOffset.FromUnixTimeMilliseconds(normalized.SourceTimestamp.Value).UtcDateTime, "China Standard Time")
                 : HourlyProductionRules.Now;
             await _hourlyIngress.CaptureRealtimeAsync(normalized.TenantMark ?? "", normalized.DeviceCode,
                 normalized.MessageId, productionTime, normalized.DataList.Select(x => JsonConvert.SerializeObject(x.Data)).ToArray(), cancellationToken);
+        }
+
+        if (_router != null)
+        {
+            await EdgeRealtimeFieldLatestStore.WriteGate.WaitAsync(cancellationToken);
+            try
+            {
+                var tx = await Db.Ado.UseTranAsync(async () =>
+                {
+                    var decision = await _router.ApplyAsync(Db, snapshot, normalized.DataList.First().Data,
+                        kind, 0, cancellationToken);
+                    await EdgeRealtimeReceiveHistory.StatusAsync(Db,historyUtc,historyId,decision.Reason);
+                    if (decision.Applied) return BuildResult(snapshot, decision.Previous == null);
+                    return new EdgeRealtimeReceiveResultDto
+                    {
+                        SnapshotId = decision.Previous?.Id ?? 0,
+                        IgnoredOlderCount = decision.Reason == "OlderIgnored" ? 1 : 0,
+                        DataTime = decision.Previous?.DataTime ?? dataTime,
+                        ReceiveTime = decision.Previous?.ReceiveTime ?? receiveTime
+                    };
+                });
+                if (!tx.IsSuccess) throw tx.ErrorException ?? new InvalidOperationException("设备数据保存失败");
+                return tx.Data;
+            }
+            finally { EdgeRealtimeFieldLatestStore.WriteGate.Release(); }
         }
 
         EdgeRealtimeReceiveResultDto result;

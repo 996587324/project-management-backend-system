@@ -28,6 +28,10 @@ public static class TclIotSchema
                AND COL_LENGTH(N'EdgeGatewayRealtimeDeviceSnapshot', N'SourceKind') IS NULL
                 ALTER TABLE EdgeGatewayRealtimeDeviceSnapshot ADD SourceKind nvarchar(32) NULL;
             """);
-        db.CodeFirst.InitTables(typeof(TclIotConnection), typeof(TclIotDevice), typeof(TclIotRecentSnapshot));
+        db.CodeFirst.InitTables(typeof(TclIotConnection), typeof(TclIotDevice), typeof(TclIotRecentSnapshot), typeof(TclIotCatalogChange));
+        db.Ado.ExecuteCommand("UPDATE EdgeTclIotDevice SET NextCatalogAtUtc=@next WHERE NextCatalogAtUtc IS NULL AND Enabled=1",
+            new { next = TclIotService.NextCatalogUtc(DateTime.UtcNow) });
+        db.CodeFirst.InitTables(typeof(EdgeSourcePolicy), typeof(EdgeSourceCheckpoint), typeof(EdgeSourceChange),
+            typeof(EdgePendingSample), typeof(EdgeOutputSourceCheckpoint));
     }
 }

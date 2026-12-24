@@ -30,10 +30,12 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
     private ISqlSugarClient Db => DatabaseOperationScope.GetConnection(_dbScope, "calmadmin");
 
     /// <summary>通过 IOC 注入项目现有 SqlSugarScope 和 AutoMapper。</summary>
-    public EdgeDashboardService(SqlSugarScope dbScope, IMapper mapper)
+    private readonly EdgeSourceRouter? _router;
+    public EdgeDashboardService(SqlSugarScope dbScope, IMapper mapper, EdgeSourceRouter? router = null)
     {
         _dbScope = dbScope;
         _mapper = mapper;
+        _router = router;
     }
 
     /// <summary>按 modelMark 汇总模型大类，让前端先选择小范围后再加载设备。</summary>
@@ -738,6 +740,15 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
         if (!TryReadDecimal(token, out var currentValue)) return output;
         output.CurrentValue = currentValue;
 
+        // 已接管的设备由持久化样本顺序记账，页面轮询不能抢先改写切换基线。
+        if (_router != null && await Db.Queryable<EdgeSourcePolicy>().AnyAsync(x =>
+            x.TenantMark == binding.TenantMark && x.DeviceMark == binding.DeviceMark && x.Active != ""))
+        {
+            var today = await Db.Queryable<EdgeDashboardLineOutputDailyStatisticEntity>()
+                .FirstAsync(x => x.OutputBindingId == binding.Id && x.StatDate == now.Date);
+            output.TodayQuantity = today?.OutputQuantity ?? 0;
+            return output;
+        }
         await LineOutputGate.WaitAsync();
         try
         {
@@ -1096,6 +1107,7 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
         await EdgeRealtimeFieldLatestStore.HydrateAsync(Db, snapshots);
         var snapshotMap = snapshots.ToDictionary(
             x => $"{x.TenantMark}\u001f{x.DeviceCode}", StringComparer.OrdinalIgnoreCase);
+        var timeouts = _router == null ? new Dictionary<string,int>() : await EdgeSourceRouter.TimeoutsAsync(Db);
         var modelMarks = cards
             .Select(x => NormalizeModelMark(x.ModelMark ?? string.Empty))
             .Concat(snapshots.Select(x => NormalizeModelMark(x.ModelMark ?? string.Empty)))
@@ -1112,7 +1124,8 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
         foreach (var card in cards)
         {
             snapshotMap.TryGetValue($"{card.TenantMark}\u001f{card.DeviceMark}", out var snapshot);
-            var dataOnline = snapshot != null && snapshot.ReceiveTime >= now.AddSeconds(-card.OnlineTimeoutSeconds);
+            var timeout = Math.Max(card.OnlineTimeoutSeconds, timeouts.GetValueOrDefault(EdgeSourceRouter.Key(card.TenantMark,card.DeviceMark)));
+            var dataOnline = snapshot != null && snapshot.ReceiveTime >= now.AddSeconds(-timeout);
             var envelope = snapshot == null ? null : EdgeDashboardJsonFieldResolver.BuildEnvelope(snapshot);
             var runtime = new EdgeDashboardDeviceCardRuntimeDto
             {
@@ -1568,13 +1581,15 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
             StringComparer.OrdinalIgnoreCase);
         var now = DateTime.Now;
         var output = new EdgeDashboardLineRuntimeDto { LineCode = lineCode, GeneratedAt = now };
+        var timeouts = _router == null ? new Dictionary<string,int>() : await EdgeSourceRouter.TimeoutsAsync(Db);
 
         foreach (var binding in bindings)
         {
             snapshotMap.TryGetValue($"{binding.TenantMark}\u001f{binding.DeviceMark}", out var snapshot);
             stateMap.TryGetValue(binding.Id, out var runtimeState);
             var online = snapshot != null &&
-                         snapshot.ReceiveTime >= now.AddSeconds(-binding.OnlineTimeoutSeconds);
+                         snapshot.ReceiveTime >= now.AddSeconds(-Math.Max(binding.OnlineTimeoutSeconds,
+                             timeouts.GetValueOrDefault(EdgeSourceRouter.Key(binding.TenantMark,binding.DeviceMark))));
             var robot = new EdgeDashboardRobotRuntimeDto
             {
                 BindingId = binding.Id,
@@ -1625,7 +1640,8 @@ public sealed class EdgeDashboardService : IEdgeDashboardService
         {
             snapshotMap.TryGetValue($"{binding.TenantMark}\u001f{binding.SourceDeviceMark}", out var snapshot);
             var online = snapshot != null &&
-                         snapshot.ReceiveTime >= now.AddSeconds(-binding.OnlineTimeoutSeconds);
+                         snapshot.ReceiveTime >= now.AddSeconds(-Math.Max(binding.OnlineTimeoutSeconds,
+                             timeouts.GetValueOrDefault(EdgeSourceRouter.Key(binding.TenantMark,binding.SourceDeviceMark))));
             var device = new EdgeDashboardDeviceRuntimeDto
             {
                 BindingId = binding.Id,

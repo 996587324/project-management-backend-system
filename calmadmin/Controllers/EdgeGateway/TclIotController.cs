@@ -21,6 +21,28 @@ public sealed class TclIotController(TclIotService service, ISystemApplicationSe
     }
     private static IActionResult Success(object? data) => new JsonResult(new { code = 200, msg = "success", data });
 
+    [HttpGet("sources")]
+    public async Task<IActionResult> Sources([FromServices] EdgeSourceRouter router)
+    {
+        await RequireAdminAsync();
+        return Success(await router.OverviewAsync());
+    }
+
+    [HttpGet("sources/audit")]
+    public async Task<IActionResult> SourceAudit([FromServices] EdgeSourceRouter router,string tenant,string device)
+    {
+        await RequireAdminAsync();
+        return Success(await router.AuditAsync(tenant,device));
+    }
+
+    [HttpPost("sources")]
+    public async Task<IActionResult> SaveSources([FromServices] EdgeSourceRouter router,[FromBody] SourceChoice[] choices)
+    {
+        await RequireAdminAsync();
+        await router.SaveAsync(choices,(await applications.GetAccessAsync(User,true)).UserId);
+        return Success(true);
+    }
+
     [HttpGet("configuration-export")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> ExportConfiguration(CancellationToken cancellationToken)
@@ -60,6 +82,18 @@ public sealed class TclIotController(TclIotService service, ISystemApplicationSe
     public async Task<IActionResult> SaveDevice(TclIotDeviceSave input) { await RequireAdminAsync(); return Success(await service.SaveDeviceAsync(input)); }
     [HttpGet("devices/{id:int}/parameters")]
     public async Task<IActionResult> Parameters(int id) { await RequireAdminAsync(); var row = await service.DeviceAsync(id); return Success(new { row.Version, Parameters = TclIotService.Parameters(row) }); }
+    [HttpPost("devices/sync-batch")]
+    public async Task<IActionResult> SyncBatch([FromBody] int[] ids)
+    {
+        await RequireAdminAsync(true);
+        return Success(await service.QueueCatalogAsync(ids));
+    }
+    [HttpGet("devices/{id:int}/catalog-changes")]
+    public async Task<IActionResult> CatalogChanges(int id)
+    {
+        await RequireAdminAsync();
+        return Success(await service.CatalogChangesAsync(id));
+    }
     [HttpPost("devices/{id:int}/sync")]
     public async Task<IActionResult> Sync(int id, CancellationToken cancellationToken) { await RequireAdminAsync(true); return Success(await service.SyncParametersAsync(id, cancellationToken)); }
     [HttpPost("devices/{id:int}/parameters")]

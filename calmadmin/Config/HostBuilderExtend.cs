@@ -198,10 +198,15 @@ namespace 上传MES.Config
             builder.Services.AddHostedService<EdgeRealtimeFieldBackfillHostedService>();
             builder.Services.AddScoped<MaintenanceService>();
             builder.Services.AddScoped<TclIotService>();
+            builder.Services.AddScoped<EdgeSourceRouter>();
+            builder.Services.AddScoped<EdgeRealtimeDataService>();
+            builder.Services.AddHostedService<EdgeSampleHostedService>();
+            builder.Services.AddHostedService<EdgeMqttRealtimeHostedService>();
             builder.Services.AddScoped<ITclIotLoginProvider, TclIotBrowserLoginProvider>();
             builder.Services.AddHttpClient<TclIotClient>(client => client.Timeout = TimeSpan.FromSeconds(30))
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             builder.Services.AddHostedService<TclIotHostedService>();
+            builder.Services.AddHostedService<TclIotCatalogHostedService>();
             builder.Services.AddHostedService<TclIotAuthHostedService>();
             builder.Services.AddHostedService<calmadmin.HostedServices.EdgeRealtimeHistoryCleanupHostedService>();
             builder.Services.AddHostedService<EdgeDeviceCardPushHostedService>();

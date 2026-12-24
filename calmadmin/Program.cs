@@ -16,6 +16,7 @@ if (args.Contains("--process-formula-worker", StringComparer.Ordinal))
     return;
 }
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton(new BoardMonitor(TimeProvider.System));
 if (args.Contains("--check-tcl-browser", StringComparer.Ordinal) || args.Contains("--check-tcl-edge", StringComparer.Ordinal))
 {
     if (args.Contains("--check-tcl-edge", StringComparer.Ordinal)) builder.Configuration["TclIot:Browser"] = "edge";

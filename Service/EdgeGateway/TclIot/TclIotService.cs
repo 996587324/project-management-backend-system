@@ -8,7 +8,7 @@ using SqlSugar;
 namespace Service;
 
 public sealed partial class TclIotService(SqlSugarScope scope, IDataProtectionProvider protection, TclIotClient client,
-    ITclIotLoginProvider? loginProvider = null, ILogger<TclIotService>? logger = null)
+    ITclIotLoginProvider? loginProvider = null, ILogger<TclIotService>? logger = null, EdgeSourceRouter? router = null)
 {
     private IDataProtector Protector => protection.CreateProtector("CalmAdmin.TclIot.Token.v1");
     private IDataProtector PasswordProtector => protection.CreateProtector("CalmAdmin.TclIot.Password.v1");
@@ -103,7 +103,7 @@ public sealed partial class TclIotService(SqlSugarScope scope, IDataProtectionPr
         row.Name = Required(input.Name, 128, "设备名称");
         row.TenantMark = tenant; row.ModelMark = model; row.DeviceMark = mark; row.PlatformDeviceId = platformId;
         row.ConnectionId = input.ConnectionId; row.PollIntervalSeconds = input.PollIntervalSeconds;
-        if (input.Enabled && !Parameters(row).Any(x => x.Enabled)) throw new ArgumentException("请先同步参数并选择采集字段，再启用设备");
+        if (input.Enabled && !Parameters(row).Any(x => x.Enabled && !x.Missing)) throw new ArgumentException("请先同步参数并选择采集字段，再启用设备");
         row.Enabled = input.Enabled;
         row.NextPollAtUtc = DateTime.UtcNow;
         if (row.Id == 0) return await db.Insertable(row).ExecuteReturnIdentityAsync();
@@ -111,6 +111,7 @@ public sealed partial class TclIotService(SqlSugarScope scope, IDataProtectionPr
         if (await db.Updateable<TclIotDevice>().SetColumns(x => new TclIotDevice
         {
             Name = row.Name, ConnectionId = row.ConnectionId, Enabled = row.Enabled,
+            NextCatalogAtUtc = SqlFunc.IsNull(x.NextCatalogAtUtc, row.NextPollAtUtc),
             PollIntervalSeconds = row.PollIntervalSeconds, NextPollAtUtc = row.NextPollAtUtc, Version = input.Version + 1
         }).Where(x => x.Id == input.Id && x.Version == input.Version).ExecuteCommandAsync() != 1)
             throw new InvalidOperationException("设备配置已变化，请刷新后重试");
@@ -153,15 +154,14 @@ public sealed partial class TclIotService(SqlSugarScope scope, IDataProtectionPr
             .Where(x => x.Id == connection.Id && x.Version == connection.Version).ExecuteCommandAsync();
     }
 
-    public async Task<List<TclIotParameter>> SyncParametersAsync(int id, CancellationToken cancellationToken)
+    private async Task<List<TclIotParameter>> FetchCatalogAsync(TclIotDevice device, CancellationToken cancellationToken)
     {
-        var device = await DeviceAsync(id);
         var connection = await ConnectionAsync(device.ConnectionId);
-        var old = Parameters(device).ToDictionary(x => x.ParamMark, StringComparer.Ordinal);
         var parameters = new Dictionary<string, TclIotParameter>(StringComparer.Ordinal);
         try
         {
             var complete = false;
+            int? expected = null;
             for (var page = 1; page <= 100; page++)
             {
                 var data = await client.ReadAsync(Token(connection), device,
@@ -170,22 +170,25 @@ public sealed partial class TclIotService(SqlSugarScope scope, IDataProtectionPr
                 if (!data.TryGetProperty("records", out var records) || records.ValueKind != JsonValueKind.Array ||
                     !data.TryGetProperty("total", out var count) || !int.TryParse(count.ToString(), out var total) || total < 1 || total > 10000)
                     throw new InvalidOperationException("参数目录结构或参数总数不正确");
+                expected ??= total;
+                if (expected != total) throw new InvalidOperationException("同步期间平台参数数量发生变化，请稍后重试");
                 var previousCount = parameters.Count;
                 foreach (var item in records.EnumerateArray())
                 {
                     var mark = ParameterMark(item.GetProperty("paramMark").GetString());
-                    parameters[mark] = old.GetValueOrDefault(mark) ?? new TclIotParameter
+                    if (parameters.ContainsKey(mark)) throw new InvalidOperationException("参数目录有重复标识");
+                    parameters[mark] = new TclIotParameter
                     {
                         ParamMark = mark, DisplayName = mark,
                         ValueType = item.GetProperty("paramType").ToString() switch
                         { "5" => "Boolean", "1" => "Number", "2" => "DateTime", _ => "String" }
                     };
                 }
-                if (parameters.Count >= total) { complete = true; break; }
+                if (parameters.Count > total) throw new InvalidOperationException("参数目录总数异常");
+                if (parameters.Count == total) { complete = true; break; }
                 if (parameters.Count == previousCount) throw new InvalidOperationException("参数目录分页未返回完整数据");
             }
             if (!complete) throw new InvalidOperationException("参数目录超过分页限制");
-            await SaveParametersAsync(id, new() { Version = device.Version, Parameters = parameters.Values.ToList() });
             await SetAuthAsync(connection, "Valid");
             return parameters.Values.ToList();
         }
@@ -216,7 +219,10 @@ public sealed partial class TclIotService(SqlSugarScope scope, IDataProtectionPr
         ValidateParameters(input.Parameters);
         using var db = Db;
         var device = await db.Queryable<TclIotDevice>().InSingleAsync(id) ?? throw new ArgumentException("设备不存在");
-        var enabled = device.Enabled && input.Parameters.Any(x => x.Enabled);
+        var prior = Parameters(device).ToDictionary(x => x.ParamMark, StringComparer.Ordinal);
+        foreach (var parameter in input.Parameters)
+            if (prior.TryGetValue(parameter.ParamMark, out var saved)) parameter.Missing = saved.Missing;
+        var enabled = device.Enabled && input.Parameters.Any(x => x.Enabled && !x.Missing);
         var json = JsonSerializer.Serialize(input.Parameters);
         if (await db.Updateable<TclIotDevice>().SetColumns(x => new TclIotDevice
         { ParametersJson = json, Enabled = enabled, Version = input.Version + 1 }).Where(x => x.Id == id && x.Version == input.Version).ExecuteCommandAsync() != 1)

@@ -40,6 +40,9 @@ public sealed class SystemDatabaseInitializer
             await SeedAccountsAsync(db, cancellationToken);
             await new SystemMenuInitializer(db, _logger).SeedAsync(cancellationToken);
             await SystemApplicationSchema.InitializeAsync(db);
+            // A 的基础菜单在应用表就绪后补齐，不改动 B 独立维护的菜单副本。
+            await BaseApplicationMenus.SeedAsync(db);
+            await SystemApplicationSchema.MergeAdministrationMenuAsync(db);
             await SystemMenuInitializer.SeedMaintenanceAsync(db);
             await ProcessBoardMenus.SeedAsync(db);
             await PushCenterMenus.SeedAsync(db);

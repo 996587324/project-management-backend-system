@@ -314,6 +314,10 @@ public class EdgeDashboardModelConfigurationImportResultDto
 /// <summary>成功接收后交给统计状态机的标准样本。</summary>
 public class EdgeDashboardTelemetrySampleDto
 {
+    public long SourcePolicyId { get; set; }
+    public int SourceGeneration { get; set; }
+    public int SourceTimeoutSeconds { get; set; }
+    public bool IsIotPoll { get; set; }
     public string DeviceMark { get; set; } = string.Empty;
     public string? ModelMark { get; set; }
     public int? DataType { get; set; }

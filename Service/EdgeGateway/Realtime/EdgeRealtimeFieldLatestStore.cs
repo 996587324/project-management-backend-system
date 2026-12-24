@@ -62,18 +62,24 @@ public static class EdgeRealtimeFieldLatestStore
             var rows = await db.Queryable<EdgeRealtimeDeviceFieldLatestEntity>()
                 .Where(x => tenants.Contains(x.TenantMark) && devices.Contains(x.DeviceCode))
                 .ToListAsync();
-            var map = rows.GroupBy(x => DeviceKey(x.TenantMark, x.DeviceCode))
-                .ToDictionary(x => x.Key, x => x.ToArray(), StringComparer.OrdinalIgnoreCase);
-            foreach (var snapshot in batch)
+            ApplyFields(batch, rows);
+        }
+    }
+
+    public static void ApplyFields(IEnumerable<EdgeRealtimeDeviceSnapshotEntity> batch,
+        IEnumerable<EdgeRealtimeDeviceFieldLatestEntity> rows)
+    {
+        var map = rows.GroupBy(x => DeviceKey(x.TenantMark, x.DeviceCode))
+            .ToDictionary(x => x.Key, x => x.ToArray(), StringComparer.OrdinalIgnoreCase);
+        foreach (var snapshot in batch)
+        {
+            if (!map.TryGetValue(DeviceKey(snapshot.TenantMark, snapshot.DeviceCode), out var fields))
+                continue; // 未补齐的旧设备暂时使用自己的现有原始快照。
+            var data = Rebuild(fields).ToObject<Dictionary<string, object?>>() ?? [];
+            snapshot.DataListJson = JsonConvert.SerializeObject(new[]
             {
-                if (!map.TryGetValue(DeviceKey(snapshot.TenantMark, snapshot.DeviceCode), out var fields))
-                    continue; // 未补齐的旧设备暂时使用自己的现有原始快照。
-                var data = Rebuild(fields).ToObject<Dictionary<string, object?>>() ?? [];
-                snapshot.DataListJson = JsonConvert.SerializeObject(new[]
-                {
-                    new EdgeRealtimeDataItemDto { Data = data }
-                });
-            }
+                new EdgeRealtimeDataItemDto { Data = data }
+            });
         }
     }
 

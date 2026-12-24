@@ -23,6 +23,10 @@ public sealed partial class ProcessBoardService
         var ids = cards.Select(x => x.Id).ToArray();
         var states = ids.Length == 0 ? [] : await Db.Queryable<ProcessBoardValueEntity>()
             .Where(x => ids.Contains(x.CardId)).ToListAsync();
+        var timeoutByDevice = await EdgeSourceRouter.TimeoutsAsync(Db);
+        var interval = (await Db.Queryable<ProcessBoardSettingEntity>().InSingleAsync(1))?.SampleIntervalSeconds ?? 10;
+        var samplingTimeout = Math.Max(30, 3 * interval);
+        var now = DateTime.Now;
         return new
         {
             line,
@@ -40,12 +44,21 @@ public sealed partial class ProcessBoardService
                         return new ProcessFieldRuntime { Code = field.Code, Error = "该字段的数据源未授权" };
                     }
                     var state = states.FirstOrDefault(x => x.CardId == card.Id && x.FieldCode == field.Code && x.Version == card.Version);
-                    return state == null
-                        ? new ProcessFieldRuntime { Code = field.Code, Error = "等待后台采样" }
-                        : JsonConvert.DeserializeObject<ProcessFieldRuntime>(state.RuntimeJson)!;
+                    if (state == null) return new ProcessFieldRuntime { Code = field.Code, Error = "等待后台采样" };
+                    var value = JsonConvert.DeserializeObject<ProcessFieldRuntime>(state.RuntimeJson)!;
+                    var times = JsonConvert.DeserializeObject<Dictionary<string, DateTime?>>(value.SourceTimesJson) ?? [];
+                    // 后台采样与设备上报周期不同。每个变量单独判断，避免新数据掩盖已过期的输入。
+                    value.IsStale = (now - state.UpdateTime).TotalSeconds > samplingTimeout || times.Any(pair =>
+                    {
+                        var binding = field.Variables.GetValueOrDefault(pair.Key) ?? field.Source;
+                        var key = EdgeSourceRouter.Key(binding.TenantMark, binding.DeviceMark);
+                        var timeout = Math.Max(samplingTimeout, timeoutByDevice.GetValueOrDefault(key));
+                        return !pair.Value.HasValue || (now - pair.Value.Value).TotalSeconds > timeout;
+                    });
+                    return value;
                 }).ToArray()
             }).ToArray(),
-            generatedAt = DateTime.Now
+            generatedAt = now
         };
     }
 
@@ -75,17 +88,31 @@ public sealed partial class ProcessBoardService
         }
     }
 
+    // Only replay reads. Persisting samples and dispatching alerts must not be repeated.
+    private static async Task<List<T>> ReadWithRetryAsync<T>(Func<Task<List<T>>> read, CancellationToken token)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return await read(); }
+            catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 1205 && attempt < 2)
+            {
+                await Task.Delay(Random.Shared.Next(60, 160) * (attempt + 1), token);
+            }
+        }
+    }
+
     private async Task CaptureCardAsync(ProcessBoardDefinition card, ProcessBoardDefinition line, CancellationToken cancellationToken)
     {
         var sources = card.Fields.Select(x => x.Source).Concat(card.Fields.SelectMany(x => x.Variables.Values))
             .Where(x => !x.FixedValue.HasValue && !string.IsNullOrEmpty(x.DeviceMark)).ToArray();
         var tenants = sources.Select(x => x.TenantMark).Distinct().ToArray();
         var devices = sources.Select(x => x.DeviceMark).Distinct().ToArray();
-        var snapshots = devices.Length == 0 ? [] : await Db.Queryable<EdgeRealtimeDeviceSnapshotEntity>()
-            .Where(x => tenants.Contains(x.TenantMark!) && devices.Contains(x.DeviceCode)).ToListAsync();
-        await EdgeRealtimeFieldLatestStore.HydrateAsync(Db, snapshots);
-        var latest = devices.Length == 0 ? [] : await Db.Queryable<EdgeRealtimeDeviceFieldLatestEntity>()
-            .Where(x => tenants.Contains(x.TenantMark) && devices.Contains(x.DeviceCode)).ToListAsync();
+        var snapshots = devices.Length == 0 ? [] : await ReadWithRetryAsync(() => Db.Queryable<EdgeRealtimeDeviceSnapshotEntity>()
+            .Where(x => tenants.Contains(x.TenantMark!) && devices.Contains(x.DeviceCode)).ToListAsync(), cancellationToken);
+        var latest = devices.Length == 0 ? [] : await ReadWithRetryAsync(() => Db.Queryable<EdgeRealtimeDeviceFieldLatestEntity>()
+            .Where(x => tenants.Contains(x.TenantMark) && devices.Contains(x.DeviceCode)).ToListAsync(), cancellationToken);
+        EdgeRealtimeFieldLatestStore.ApplyFields(snapshots, latest);
         var previous = await Db.Queryable<ProcessBoardValueEntity>().Where(x => x.CardId == card.Id).ToListAsync();
         foreach (var field in card.Fields)
         {

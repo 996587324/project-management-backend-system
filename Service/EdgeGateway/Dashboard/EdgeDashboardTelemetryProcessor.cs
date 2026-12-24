@@ -14,6 +14,7 @@ namespace Service;
 public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryProcessor
 {
     private static readonly SemaphoreSlim ProcessingGate = new(1, 1);
+    private readonly EdgeSourceRouter? _router;
     private const string BindingRuleScope = "Binding";
     private const string ModelRuleScope = "Model";
     private const string UnclassifiedModelMark = "__UNCLASSIFIED__";
@@ -24,10 +25,11 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
     /// <summary>通过 IOC 获取项目现有 SqlSugarScope 和日志组件。</summary>
     public EdgeDashboardTelemetryProcessor(
         SqlSugarScope dbScope,
-        ILogger<EdgeDashboardTelemetryProcessor> logger)
+        ILogger<EdgeDashboardTelemetryProcessor> logger, EdgeSourceRouter? router = null)
     {
         _dbScope = dbScope;
         _logger = logger;
+        _router = router;
     }
 
     /// <summary>处理一条新样本；一份 HTTP 数据源可以同时驱动多个已绑定机械手。</summary>
@@ -35,13 +37,15 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
         EdgeDashboardTelemetrySampleDto sample,
         CancellationToken cancellationToken)
     {
-        using var operation = DatabaseOperationScope.Begin(_dbScope);
+        // 队列样本沿用消费事务；直接调用仍创建独立作用域。
+        using var operation = sample.SourcePolicyId == 0 ? DatabaseOperationScope.Begin(_dbScope) : null;
         await ProcessingGate.WaitAsync(cancellationToken);
         try
         {
             var modelMark = NormalizeModelMark(sample.ModelMark);
             var envelope = EdgeDashboardJsonFieldResolver.BuildEnvelope(sample);
-            await RecordModelFieldsAsync(modelMark, EdgeDashboardJsonFieldResolver.BuildReportedEnvelope(sample), sample);
+            if (!sample.IsIotPoll)
+                await RecordModelFieldsAsync(modelMark, EdgeDashboardJsonFieldResolver.BuildReportedEnvelope(sample), sample);
 
             var bindings = await Db.Queryable<EdgeDashboardRobotBindingEntity>()
                 .Where(x => x.IsDelete == 0 && x.Enabled &&
@@ -96,6 +100,7 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
             foreach (var binding in bindings)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                binding.OnlineTimeoutSeconds = Math.Max(binding.OnlineTimeoutSeconds,sample.SourceTimeoutSeconds);
                 await ProcessBindingAsync(
                     binding,
                     rules.Where(x => x.RobotBindingId == binding.Id).ToList(),
@@ -107,6 +112,7 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
             foreach (var binding in deviceBindings)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                binding.OnlineTimeoutSeconds = Math.Max(binding.OnlineTimeoutSeconds,sample.SourceTimeoutSeconds);
                 await ProcessDeviceBindingAsync(
                     binding,
                     modelAlarmRules.Where(x => x.DashboardCode == binding.DashboardCode).ToList(),
@@ -137,6 +143,14 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
                 .ToListAsync();
             if (bindings.Count == 0 && deviceBindings.Count == 0) return;
 
+            if (_router != null)
+            {
+                var timeouts = await EdgeSourceRouter.TimeoutsAsync(db);
+                foreach (var b in bindings)
+                    b.OnlineTimeoutSeconds = Math.Max(b.OnlineTimeoutSeconds, timeouts.GetValueOrDefault(EdgeSourceRouter.Key(b.TenantMark,b.DeviceMark)));
+                foreach (var b in deviceBindings)
+                    b.OnlineTimeoutSeconds = Math.Max(b.OnlineTimeoutSeconds, timeouts.GetValueOrDefault(EdgeSourceRouter.Key(b.TenantMark,b.SourceDeviceMark)));
+            }
             var bindingMap = bindings.ToDictionary(x => x.Id);
             var bindingIds = bindingMap.Keys.ToList();
             var runtimeStates = bindingIds.Count == 0
@@ -577,6 +591,21 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
         var token = EdgeDashboardJsonFieldResolver.Resolve(envelope, binding.SourcePath);
         if (!TryReadDecimal(token, out var currentValue)) return;
 
+        // 切换来源后只用第一条明确上报的计数建立增量基线，保留已累计数量。
+        var resetBaseline = false;
+        if (sample.SourcePolicyId != 0)
+        {
+            if (EdgeDashboardJsonFieldResolver.Resolve(EdgeDashboardJsonFieldResolver.BuildReportedEnvelope(sample), binding.SourcePath) == null) return;
+            var checkpoint = await Db.Queryable<EdgeOutputSourceCheckpoint>().InSingleAsync(binding.Id);
+            resetBaseline = checkpoint == null ? sample.SourceGeneration > 0 :
+                checkpoint.PolicyId != sample.SourcePolicyId || checkpoint.Generation != sample.SourceGeneration;
+            if (checkpoint == null || resetBaseline)
+            {
+                var next = new EdgeOutputSourceCheckpoint { BindingId=binding.Id, PolicyId=sample.SourcePolicyId, Generation=sample.SourceGeneration };
+                if (checkpoint == null) await Db.Insertable(next).ExecuteCommandAsync();
+                else await Db.Updateable(next).ExecuteCommandAsync();
+            }
+        }
         var statDate = sample.DataTime.Date;
         var now = sample.ReceiveTime;
         var daily = await Db.Queryable<EdgeDashboardLineOutputDailyStatisticEntity>()
@@ -598,10 +627,11 @@ public sealed class EdgeDashboardTelemetryProcessor : IEdgeDashboardTelemetryPro
             return;
         }
 
-        if (daily.LastDataTime.HasValue && sample.DataTime <= daily.LastDataTime.Value) return;
+        // 同一毫秒切换时也必须建立新基线，否则下一条会跨来源计算差额。
+        if (!resetBaseline && daily.LastDataTime.HasValue && sample.DataTime <= daily.LastDataTime.Value) return;
         if (binding.CounterMode == "CurrentValue")
             daily.OutputQuantity = currentValue;
-        else
+        else if (!resetBaseline)
             daily.OutputQuantity += currentValue >= daily.LastValue
                 ? currentValue - daily.LastValue
                 : currentValue; // 计数器归零，从归零后的数值继续累计。
